@@ -245,10 +245,13 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 
 - `confirm` 必须为 `true`；缺失、`false` 或非布尔值返回 400。
 - `id` 与 `source` 同时出现返回 400，二者只能选一个；都不传时按域删除。
+- `id` / `source` 与 `ownerId` / `projectId` 同时出现也返回 400：id/source 模式是全局删除，不接受域参数；各模式的取值互不重叠。
 - 按 id 删除不存在的记录返回 200 与 `{ "deleted": 0 }`；按来源没有匹配记录时同样返回 `{ "deleted": 0 }`。
 - 整域删除时省略 `projectId` 删除整个 user scope。
 - SDK 的 `AgentRagHttpClient.forget` 已同步发送 `confirm: true`，并支持
   `{ id }` 与 `{ source }`；原有的 `{ ownerId, projectId }` 整域调用保持可用。
+  带 `id` / `source` 时若显式传 `ownerId` / `projectId` 会在本地直接抛错；
+  未显式传时按全局删除处理，不注入构造函数的默认 owner。
 
 成功响应示例：
 
