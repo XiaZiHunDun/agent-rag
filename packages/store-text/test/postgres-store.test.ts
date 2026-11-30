@@ -30,6 +30,7 @@ function record(
     client?: string
     tags?: readonly string[]
     facts?: MemoryRecord["facts"]
+    supersedes?: readonly string[]
     sensitivity?: MemoryRecord["sensitivity"]
     confidence?: number
     validTo?: string
@@ -51,6 +52,7 @@ function record(
     },
     ...(overrides.tags === undefined ? {} : { tags: overrides.tags }),
     ...(overrides.facts === undefined ? {} : { facts: overrides.facts }),
+    ...(overrides.supersedes === undefined ? {} : { supersedes: overrides.supersedes }),
     ...(overrides.sensitivity === undefined ? {} : { sensitivity: overrides.sensitivity }),
     ...(overrides.confidence === undefined ? {} : { confidence: overrides.confidence }),
     ...(overrides.validTo === undefined ? {} : { validTo: overrides.validTo }),
@@ -65,11 +67,46 @@ test("round-trips a record through Postgres", async () => {
   assert.equal(loaded?.id, "a")
   assert.equal(loaded?.title, "端口配置")
   assert.deepEqual(loaded?.tags, ["config"])
-  assert.deepEqual(loaded?.facts, {})
+  assert.equal(loaded?.facts, undefined)
 
   const all = await store.listAll()
   assert.equal(all.length, 1)
   assert.equal(all[0]?.id, "a")
+})
+
+test("round-trips a record that omits facts, tags and supersedes", async () => {
+  const original = record(p1, { id: "plain", title: "纯文本记录", text: "没有附加字段。" })
+  assert.equal("facts" in original, false)
+  assert.equal("tags" in original, false)
+  assert.equal("supersedes" in original, false)
+
+  await store.upsert(original)
+  const loaded = await store.get("plain")
+  assert.deepEqual(loaded, original)
+  assert.deepEqual((await store.listAll())[0], original)
+})
+
+test("round-trips non-empty facts, tags and supersedes intact", async () => {
+  const original = record(p1, {
+    id: "full",
+    title: "完整记录",
+    text: "所有可选字段都有值。",
+    facts: { status: "completed", retries: 3, cacheHit: true, note: null },
+    tags: ["config", "deploy"],
+    supersedes: ["old-1", "old-2"],
+  })
+
+  await store.upsert(original)
+  const loaded = await store.get("full")
+  assert.deepEqual(loaded, original)
+  assert.deepEqual(loaded?.facts, {
+    status: "completed",
+    retries: 3,
+    cacheHit: true,
+    note: null,
+  })
+  assert.deepEqual(loaded?.tags, ["config", "deploy"])
+  assert.deepEqual(loaded?.supersedes, ["old-1", "old-2"])
 })
 
 test("searches Chinese and keeps project scope isolated", async () => {
