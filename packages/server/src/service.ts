@@ -16,6 +16,7 @@ import {
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   normalizeTags,
+  stableMemoryId,
   TagValidationError,
   type MemoryHit,
   type MemoryKind,
@@ -244,6 +245,73 @@ function validateSessionReportRequest(request: SessionReportRequest): void {
   validateOccurredAt(request.occurredAt)
   if (request.profile !== undefined) validateSessionProfile(request.profile)
   if (request.facts !== undefined) validateSessionFacts(request.facts)
+}
+
+type SessionProfile = NonNullable<SessionReportInput["profile"]>
+
+function splitFactList(value: unknown): string[] | undefined {
+  if (typeof value !== "string") return undefined
+  const items = value
+    .split("; ")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  return items.length > 0 ? items : undefined
+}
+
+function parseRelationshipFacts(value: unknown): SessionProfile["relationships"] {
+  const entries = splitFactList(value)
+  if (entries === undefined) return undefined
+  const relationships = entries.flatMap((entry) => {
+    const separator = entry.indexOf(":")
+    if (separator <= 0) return []
+    const name = entry.slice(0, separator).trim()
+    const relation = entry.slice(separator + 1).trim()
+    if (name.length === 0 || relation.length === 0) return []
+    return [{ name, relation }]
+  })
+  return relationships.length > 0 ? relationships : undefined
+}
+
+/**
+ * Carry over profile fields the caller did not send.
+ *
+ * The profile record is keyed by `user-profile`, so a session report that only
+ * contains a summary would otherwise replace the previous display name,
+ * preferences, commitments and relationships with an empty profile.
+ */
+function mergeSessionProfile(
+  profile: SessionProfile | undefined,
+  facts: MemoryRecord["facts"],
+): SessionProfile | undefined {
+  const displayName =
+    profile?.displayName ??
+    (typeof facts?.["displayName"] === "string" ? facts["displayName"] : undefined)
+  const communicationStyle =
+    profile?.communicationStyle ??
+    (typeof facts?.["communicationStyle"] === "string"
+      ? facts["communicationStyle"]
+      : undefined)
+  const preferences = profile?.preferences ?? splitFactList(facts?.["preferences"])
+  const commitments = profile?.commitments ?? splitFactList(facts?.["commitments"])
+  const relationships =
+    profile?.relationships ?? parseRelationshipFacts(facts?.["relationships"])
+
+  if (
+    displayName === undefined &&
+    communicationStyle === undefined &&
+    preferences === undefined &&
+    commitments === undefined &&
+    relationships === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(communicationStyle === undefined ? {} : { communicationStyle }),
+    ...(preferences === undefined ? {} : { preferences }),
+    ...(commitments === undefined ? {} : { commitments }),
+    ...(relationships === undefined ? {} : { relationships }),
+  }
 }
 
 /** Reject a non-integer or too-small context budget instead of clamping it. */
@@ -512,6 +580,16 @@ export class AgentRagService {
     const ownerId = this.requireOwner(request.ownerId)
     const occurredAt = request.occurredAt ?? this.clock()
     const client = request.client ?? this.defaultClient
+    const existingProfile = await this.store.get(
+      stableMemoryId({
+        scope: "user",
+        ownerId,
+        kind: "profile",
+        source: { kind: "assistant_session", ref: request.sessionId },
+        dedupeKey: "user-profile",
+      }),
+    )
+    const profile = mergeSessionProfile(request.profile, existingProfile?.facts)
     const event: ProjectionEvent = {
       id: `assistant-session:${ownerId}:${request.sessionId}:${occurredAt}`,
       type: "assistant.session.summarized",
@@ -521,7 +599,7 @@ export class AgentRagService {
         userId: ownerId,
         sessionId: request.sessionId,
         summary: request.summary,
-        ...(request.profile === undefined ? {} : { profile: request.profile }),
+        ...(profile === undefined ? {} : { profile }),
         ...(request.facts === undefined ? {} : { facts: request.facts }),
       },
     }

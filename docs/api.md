@@ -232,6 +232,11 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 `relationships[].relation` 类型不对时，直接返回 `400`（MCP 为 `isError`），不再
 静默丢弃事实。`occurredAt` 规则与 `/v1/tasks/report` 相同。
 
+`profile` 可以只传本次变化的部分：service 会读取同一 owner 的 `user-profile` 记录，把
+本次未提供的 `displayName` / `communicationStyle` / `preferences` / `commitments` /
+`relationships` 合并回来，因此只上报 `summary` 的会话不会清空既有画像。直接调用嵌入式
+`project("butler-session")` 不经过该合并，仍按会话覆盖。
+
 ### POST /v1/forget
 
 > **破坏性变更：** 该接口现在必须显式发送 `"confirm": true`，省略 `confirm`、
@@ -317,6 +322,10 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `true`
 时附加 `?byKind=1` / `?bySource=1`；本地 `AgentRagService.stats(options)` 接受
 同一选项并透传，MCP `memory_stats` 也把布尔参数下传给当前后端。
+
+`/v1/stats` 与 `/v1/projects` 是进程级视图：同一 token 下 `byScope` 会包含所有 owner
+的 scope 键，项目列表也会展示所有本地路径。它们面向单 token/单信任域部署；多租户应
+每个 owner 独立部署或前置网关过滤，而不是依赖这两个接口做隔离。
 
 ### 状态码
 

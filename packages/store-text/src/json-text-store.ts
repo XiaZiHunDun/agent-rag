@@ -1,14 +1,5 @@
 import { randomUUID } from "node:crypto"
-import {
-  chmod,
-  mkdir,
-  open as openFile,
-  readFile,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises"
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { MemoryValidationError, validateMemoryRecord } from "@agent-rag/core"
 import type {
@@ -19,6 +10,12 @@ import type {
   MemoryStoreStats,
   TextMemoryStore,
 } from "@agent-rag/core"
+import {
+  fileSignature,
+  resolveFileLockOptions,
+  withFileLock,
+  type FileLockOptions,
+} from "./file-lock.ts"
 import { InMemoryTextStore } from "./in-memory-text-store.ts"
 
 interface SnapshotFile {
@@ -26,56 +23,15 @@ interface SnapshotFile {
   readonly records: readonly MemoryRecord[]
 }
 
-interface LockFile {
-  readonly pid: number
-  readonly token: string
-  readonly createdAt: string
-}
-
 /** Cross-process lock tuning for {@link JsonTextStore}. */
-export interface JsonTextStoreLockOptions {
-  /** Delay between lock acquisition attempts, in milliseconds. Defaults to 20. */
-  readonly retryMs?: number
-  /** Maximum time to wait for the lock, in milliseconds. Defaults to 5000. */
-  readonly timeoutMs?: number
-  /** Age after which an existing lock is considered stale and reclaimed, in milliseconds. Defaults to 30000. */
-  readonly staleMs?: number
-}
+export type JsonTextStoreLockOptions = FileLockOptions
 
 export interface JsonTextStoreOptions {
   readonly lock?: JsonTextStoreLockOptions
 }
 
-const DEFAULT_LOCK_RETRY_MS = 20
-const DEFAULT_LOCK_TIMEOUT_MS = 5_000
-const DEFAULT_LOCK_STALE_MS = 30_000
-
 function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException).code
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function parseLockToken(raw: string): string | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<LockFile>
-    return typeof parsed.token === "string" ? parsed.token : null
-  } catch {
-    return null
-  }
-}
-
-function parseLockCreatedAt(raw: string): number | null {
-  try {
-    const parsed = JSON.parse(raw) as Partial<LockFile>
-    if (typeof parsed.createdAt !== "string") return null
-    const timestamp = Date.parse(parsed.createdAt)
-    return Number.isFinite(timestamp) ? timestamp : null
-  } catch {
-    return null
-  }
 }
 
 async function readSnapshotFile(filePath: string): Promise<readonly MemoryRecord[]> {
@@ -108,17 +64,18 @@ async function readSnapshotFile(filePath: string): Promise<readonly MemoryRecord
  *
  * Every mutation holds a cross-process `<file>.lock` (with retry, timeout and
  * stale-lock recovery), reloads the latest on-disk snapshot, then rewrites the
- * whole file atomically (temp file + rename). Reads (`get`/`search`/`listAll`/
- * `stats`) only use the in-process snapshot, so another process must reopen the
- * store to observe writes. Suitable for single-user local use and tests; a
- * SQLite FTS5 / Postgres tsvector adapter should replace it when concurrency or
- * volume grows.
+ * whole file atomically (temp file + rename). Reads refresh the in-process
+ * snapshot when the file's inode/size/mtime changed, so a record written by
+ * another process (CLI or a second server) is visible without reopening.
+ * Suitable for single-user local use and tests; a SQLite FTS5 / Postgres
+ * tsvector adapter should replace it when concurrency or volume grows.
  */
 export class JsonTextStore implements TextMemoryStore {
   private readonly filePath: string
   private readonly lockPath: string
   private readonly lock: Required<JsonTextStoreLockOptions>
   private inner: InMemoryTextStore
+  private signature: string | null = null
 
   private constructor(
     filePath: string,
@@ -127,11 +84,7 @@ export class JsonTextStore implements TextMemoryStore {
   ) {
     this.filePath = filePath
     this.lockPath = `${filePath}.lock`
-    this.lock = {
-      retryMs: options.lock?.retryMs ?? DEFAULT_LOCK_RETRY_MS,
-      timeoutMs: options.lock?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS,
-      staleMs: options.lock?.staleMs ?? DEFAULT_LOCK_STALE_MS,
-    }
+    this.lock = resolveFileLockOptions(options.lock)
     this.inner = inner
   }
 
@@ -139,7 +92,9 @@ export class JsonTextStore implements TextMemoryStore {
     const records = await readSnapshotFile(filePath)
     const inner = new InMemoryTextStore()
     await inner.upsertMany(records)
-    return new JsonTextStore(filePath, inner, options)
+    const store = new JsonTextStore(filePath, inner, options)
+    store.signature = await fileSignature(filePath)
+    return store
   }
 
   async upsert(record: MemoryRecord): Promise<void> {
@@ -159,6 +114,7 @@ export class JsonTextStore implements TextMemoryStore {
   }
 
   async get(id: string): Promise<MemoryRecord | null> {
+    await this.ensureFresh()
     return this.inner.get(id)
   }
 
@@ -182,15 +138,24 @@ export class JsonTextStore implements TextMemoryStore {
   }
 
   async search(query: MemoryQuery): Promise<readonly MemoryHit[]> {
+    await this.ensureFresh()
     return this.inner.search(query)
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {
+    await this.ensureFresh()
     return this.inner.snapshot()
   }
 
   async stats(): Promise<MemoryStoreStats> {
+    await this.ensureFresh()
     return this.inner.stats()
+  }
+
+  /** Reload when another process replaced the snapshot since the last read. */
+  private async ensureFresh(): Promise<void> {
+    if ((await fileSignature(this.filePath)) === this.signature) return
+    await this.reloadFromDisk()
   }
 
   private async reloadFromDisk(): Promise<void> {
@@ -198,106 +163,11 @@ export class JsonTextStore implements TextMemoryStore {
     const inner = new InMemoryTextStore()
     await inner.upsertMany(records)
     this.inner = inner
+    this.signature = await fileSignature(this.filePath)
   }
 
-  private async withLock<T>(operation: () => Promise<T>): Promise<T> {
-    const release = await this.acquireLock()
-    try {
-      return await operation()
-    } finally {
-      await release()
-    }
-  }
-
-  private async acquireLock(): Promise<() => Promise<void>> {
-    await mkdir(dirname(this.lockPath), { recursive: true })
-    const { retryMs, timeoutMs, staleMs } = this.lock
-    const deadline = Date.now() + timeoutMs
-    const token = randomUUID()
-    const payload = `${JSON.stringify({
-      pid: process.pid,
-      token,
-      createdAt: new Date().toISOString(),
-    } satisfies LockFile)}\n`
-
-    for (;;) {
-      let handle
-      try {
-        handle = await openFile(this.lockPath, "wx", 0o600)
-      } catch (error) {
-        if (errorCode(error) !== "EEXIST") throw error
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `timed out after ${timeoutMs}ms waiting for lock file ${this.lockPath}`,
-          )
-        }
-        await this.reclaimStaleLock(staleMs)
-        await delay(retryMs)
-        continue
-      }
-
-      try {
-        await handle.writeFile(payload, "utf8")
-      } catch (error) {
-        await handle.close().catch(() => {})
-        await unlink(this.lockPath).catch(() => {})
-        throw error
-      }
-      await handle.close()
-
-      let released = false
-      return async () => {
-        if (released) return
-        released = true
-        try {
-          const raw = await readFile(this.lockPath, "utf8")
-          if (parseLockToken(raw) !== token) return
-          await unlink(this.lockPath)
-        } catch (error) {
-          if (errorCode(error) !== "ENOENT") throw error
-        }
-      }
-    }
-  }
-
-  private async reclaimStaleLock(staleMs: number): Promise<void> {
-    let info
-    try {
-      info = await stat(this.lockPath)
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return
-      throw error
-    }
-
-    let raw: string
-    try {
-      raw = await readFile(this.lockPath, "utf8")
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return
-      throw error
-    }
-
-    const createdAt = parseLockCreatedAt(raw)
-    const mtimeAge = Date.now() - info.mtimeMs
-    const createdAge = createdAt === null ? 0 : Date.now() - createdAt
-    if (Math.max(mtimeAge, createdAge) <= staleMs) return
-
-    // Re-check identity right before unlinking; a waiter may have reclaimed it
-    // and a new owner may have created a fresh lock in the meantime.
-    let latest
-    try {
-      latest = await stat(this.lockPath)
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return
-      throw error
-    }
-    if (latest.mtimeMs !== info.mtimeMs || latest.ino !== info.ino) return
-
-    try {
-      await unlink(this.lockPath)
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error
-    }
+  private withLock<T>(operation: () => Promise<T>): Promise<T> {
+    return withFileLock(this.lockPath, this.lock, operation)
   }
 
   private async commit(): Promise<void> {
@@ -314,6 +184,7 @@ export class JsonTextStore implements TextMemoryStore {
       // explicit chmod also tightens a pre-existing file whose wider mode
       // rename would otherwise preserve.
       await chmod(this.filePath, 0o600)
+      this.signature = await fileSignature(this.filePath)
     } catch (error) {
       await unlink(tempPath).catch(() => {})
       throw error

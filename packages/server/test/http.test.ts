@@ -1017,3 +1017,39 @@ test("rejects malformed session facts and profile without writing", async () => 
     await app.close()
   }
 })
+
+test("later session reports keep profile fields they did not resend", async () => {
+  const app = await startServer()
+  try {
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${app.baseUrl}/v1/sessions/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", ...body }),
+      })
+
+    const first = await post({
+      sessionId: "session-1",
+      summary: "第一次",
+      profile: {
+        displayName: "小王",
+        preferences: ["中文回复"],
+        commitments: ["周五前给结论"],
+        relationships: [{ name: "小李", relation: "同事" }],
+      },
+    })
+    assert.equal(first.status, 200)
+
+    const second = await post({ sessionId: "session-2", summary: "第二次，只给摘要" })
+    assert.equal(second.status, 200)
+
+    const hits = await app.service.recall({ ownerId: "user-1", text: "中文回复" })
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]?.record.kind, "profile")
+    assert.match(hits[0]?.record.text ?? "", /中文回复/)
+    assert.match(hits[0]?.record.text ?? "", /小李/)
+    assert.equal((await app.service.stats()).total, 1)
+  } finally {
+    await app.close()
+  }
+})

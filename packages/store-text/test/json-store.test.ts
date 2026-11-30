@@ -266,3 +266,19 @@ test("reclaims a stale lock left by a crashed writer", async () => {
     ["a"],
   )
 })
+
+test("reads refresh after another process writes or deletes", async () => {
+  const writer = await JsonTextStore.open(file)
+  const reader = await JsonTextStore.open(file)
+  const scope = { scope: "project" as const, ownerId: "user-1", projectId: "proj-1" }
+
+  await writer.upsert(record("a", "标题", "正文"))
+  assert.equal((await reader.get("a"))?.title, "标题")
+  assert.equal((await reader.search({ scope, text: "正文" })).length, 1)
+  assert.equal((await reader.listAll()).length, 1)
+  assert.equal((await reader.stats()).total, 1)
+
+  await writer.delete("a")
+  assert.equal(await reader.get("a"), null)
+  assert.equal((await reader.stats()).total, 0)
+})

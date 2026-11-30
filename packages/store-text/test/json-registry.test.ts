@@ -80,3 +80,25 @@ test("rejects an unsupported registry file", async () => {
   writeFileSync(file, JSON.stringify({ version: 2, identities: [] }))
   await assert.rejects(JsonProjectRegistry.open(file), /version must be 1/)
 })
+
+test("two instances merge concurrent registrations without losing aliases", async () => {
+  const file = join(dir, "projects.json")
+  const first = await JsonProjectRegistry.open(file)
+  const second = await JsonProjectRegistry.open(file)
+
+  const [alpha, beta] = await Promise.all([
+    first.resolve({ remoteUrl: "git@github.com:acme/alpha.git" }),
+    second.resolve({ remoteUrl: "git@github.com:acme/beta.git" }),
+  ])
+  assert.notEqual(alpha.projectId, beta.projectId)
+
+  const list = await second.list()
+  assert.equal(list.length, 2)
+
+  const [left, right] = await Promise.all([
+    first.resolve({ remoteUrl: "git@github.com:acme/gamma.git" }),
+    second.resolve({ remoteUrl: "https://github.com/acme/gamma" }),
+  ])
+  assert.equal(left.projectId, right.projectId)
+  assert.equal((await first.list()).length, 3)
+})

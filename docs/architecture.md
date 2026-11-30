@@ -192,10 +192,13 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 文件创建即为 `0600`，`rename` 后再对目标文件 `chmod 0600` 兜底，因此覆盖已有更宽松权限
 的文件时也会收紧为仅属主可读写，避免同机其他用户读取记忆内容或本地项目路径。
 
-`get` / `search` / `listAll` / `stats` 只读本进程内存，不加锁，也不会自动感知其他进程的
-写入；多进程场景下其他进程需要重新 `open` 才能看到最新数据。该锁只保证单文件写入不丢失
-更新，不提供跨文件事务、读一致性或高并发吞吐；多个进程长期共享同一 JSON 文件仍不推荐，
-并发写入频繁时应改用 `PostgresTextStore`（后续 SQLite FTS5 同理）。
+`get` / `search` / `listAll` / `stats` 不加写锁，但每次读取前比较快照文件的
+inode/size/mtime：变化时从磁盘重读并重建索引，因此 serve 与 CLI 并发时，CLI 的写入或
+删除无需重启即可被服务看到；写入方用 `rename` 原子替换，读取只会看到旧快照或新快照。
+`projects.json` 复用同一套跨进程锁：`resolve` 在锁内重读磁盘再写，`get` / `list` 同样按
+文件签名刷新，两个进程并发注册不会丢别名。该锁只保证单文件写入不丢失更新，不提供跨文件
+事务、读一致性或高并发吞吐；并发写入频繁时应改用 `PostgresTextStore`（后续 SQLite FTS5
+同理）。
 
 ## 12. 数据生命周期
 
@@ -290,5 +293,9 @@ agent-rag import --in ~/agent-rag-backup.jsonl
 
 - `MEMORY_SCHEMA_VERSION = 1`。新增可选字段属于兼容变更；删除/改语义需升版本并提供迁移脚本。
 - 当前 0.1.0 的能力边界：文本检索、单用户、任务/会话两类投影、MCP/HTTP/嵌入式三种接入。
-- 已知限制：画像记录按会话覆盖（应由助手产出累积画像）；中文检索为字/二元组近似，未做分词；未实现多用户鉴权与审计日志。
+- 已知限制：
+  - 画像合并只在 HTTP/MCP/CLI 的 `reportSession` 路径生效（未传的 displayName / preferences / commitments / relationships 会从既有 `user-profile` 记录回填）；直接调用嵌入式 `project("butler-session")` 仍按会话覆盖，需要助手侧累积画像。
+  - `PostgresTextStore.upsertMany` 逐条执行、没有跨语句事务，中途失败可能半写；共享部署建议单写者，或在调用方事务中包装。
+  - `/v1/stats` 的 `byScope` 与 `/v1/projects` 是进程级视图：同一 token 可看到所有 owner 的 scope 键与本地路径。多租户应每个 owner 独立部署/token，或在前置网关做过滤。
+  - 中文检索为字/二元组近似，未做分词；未实现多用户鉴权与审计日志。
 - 已交付的维护能力：`stats --by-source`、`purge --expired`、`export/import`、`forget --source`。
