@@ -477,6 +477,111 @@ test("mcp memory_context enforces maxChars as an integer >= 200", async () => {
   }
 })
 
+test("mcp memory_report_session rejects invalid fact kind, confidence and sensitivity", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  let reportSessionCalls = 0
+  const capturingService: McpMemoryBackend = {
+    inject: (request) => service.inject(request),
+    recall: (request) => service.recall(request),
+    remember: (request) => service.remember(request),
+    reportTask: (request) => service.reportTask(request),
+    reportSession: (request) => {
+      reportSessionCalls += 1
+      return service.reportSession(request)
+    },
+    resolveProject: (locator) => service.resolveProject(locator),
+    stats: () => service.stats(),
+  }
+  const server = createMcpServer({ service: capturingService, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const invalidFacts = [
+      { kind: "not-a-kind", title: "title", text: "text" },
+      { kind: "note", title: "title", text: "text", confidence: 1.5 },
+      { kind: "note", title: "title", text: "text", sensitivity: "top-secret" },
+    ]
+    for (const fact of invalidFacts) {
+      const result = await client.callTool({
+        name: "memory_report_session",
+        arguments: { sessionId: "session-invalid", summary: "摘要", facts: [fact] },
+      })
+      assert.equal(result.isError, true, JSON.stringify(fact))
+      assert.match(textOf(result), /invalid enum value|too_big|invalid/i)
+    }
+    assert.equal(
+      reportSessionCalls,
+      0,
+      "schema rejection must not call the service",
+    )
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp memory_report_session persists fact confidence and sensitivity", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const reported = await client.callTool({
+      name: "memory_report_session",
+      arguments: {
+        sessionId: "session-confidence",
+        summary: "确认发布约定。",
+        facts: [
+          {
+            kind: "convention",
+            title: "发布置信度",
+            text: "发布固定使用 release 分支。",
+            tags: [" release ", "release"],
+            confidence: 0.42,
+            sensitivity: "private",
+          },
+        ],
+      },
+    })
+    assert.notEqual(reported.isError, true)
+    const report = JSON.parse(textOf(reported)) as {
+      written: number
+      recordIds: string[]
+    }
+    const records = []
+    for (const id of report.recordIds) {
+      const record = await service.get(id)
+      assert.ok(record)
+      records.push(record)
+    }
+    const fact = records.find((record) => record.kind === "convention")
+    assert.ok(fact, "session fact must be persisted")
+    assert.equal(fact.confidence, 0.42)
+    assert.equal(fact.sensitivity, "private")
+    assert.deepEqual(fact.tags, ["butler", "release"])
+    assert.equal(fact.text, "发布固定使用 release 分支。")
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
 test("mcp memory_remember rejects invalid kind and sensitivity", async () => {
   const service = new AgentRagService({
     store: new InMemoryTextStore(),

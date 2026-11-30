@@ -50,6 +50,7 @@ export interface McpServerOptions {
 
 const factValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const memoryKindSchema = z.enum(MEMORY_KINDS)
+const memorySensitivitySchema = z.enum(["normal", "private", "secret"])
 const recallKindSchema = z.preprocess(
   (value) => (typeof value === "string" ? value.trim() : value),
   z.enum(MEMORY_KINDS, {
@@ -212,7 +213,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         facts: z.record(factValue).optional(),
         tags: z.array(z.string()).optional(),
         confidence: z.number().min(0).max(1).optional(),
-        sensitivity: z.enum(["normal", "private", "secret"]).optional(),
+        sensitivity: memorySensitivitySchema.optional(),
       },
     },
     async (args) => {
@@ -332,13 +333,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             z.object({
               title: z.string(),
               text: z.string(),
-              kind: z.string().optional(),
+              kind: memoryKindSchema.optional().describe("Memory kind"),
               tags: z
                 .array(z.string())
                 .optional()
                 .describe(
                   "Tags use the same rule as memory_remember: trimmed, deduplicated by first occurrence, and empty values rejected.",
                 ),
+              confidence: z.number().min(0).max(1).optional(),
+              sensitivity: memorySensitivitySchema.optional(),
             }),
           )
           .optional(),
