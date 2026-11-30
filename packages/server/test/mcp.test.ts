@@ -253,6 +253,58 @@ test("mcp memory_recall trims and deduplicates kinds and tags", async () => {
   }
 })
 
+test("mcp memory_remember trims and deduplicates tags for memory_recall", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const remembered = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "convention",
+        title: "发布标签",
+        text: "发布使用 release 分支",
+        tags: [" release ", "release"],
+      },
+    })
+    assert.notEqual(remembered.isError, true)
+    const record = JSON.parse(textOf(remembered)) as { id: string; tags?: string[] }
+    assert.deepEqual(record.tags, ["release"])
+
+    const recalled = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布", tags: ["release"] },
+    })
+    assert.notEqual(recalled.isError, true)
+    const hits = JSON.parse(textOf(recalled)) as { id: string }[]
+    assert.ok(hits.some((hit) => hit.id === record.id))
+
+    const invalid = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "note",
+        title: "空标签",
+        text: "不应写入",
+        tags: [" release ", "   "],
+      },
+    })
+    assert.equal(invalid.isError, true)
+    assert.match(textOf(invalid), /tags must contain non-empty strings/)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
 test("mcp rejects an invalid memory kind", async () => {
   const service = new AgentRagService({
     store: new InMemoryTextStore(),

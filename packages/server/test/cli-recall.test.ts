@@ -227,6 +227,55 @@ test("remember keeps single-valued --kind semantics", () => {
   }
 })
 
+test("remember trims and deduplicates --tag so recall matches the stored tag", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-remember-tag-"))
+  try {
+    const dataDir = join(dir, "data")
+    const remembered = runCli(
+      "remember",
+      "--data-dir",
+      dataDir,
+      "--owner",
+      "user-1",
+      "--kind",
+      "convention",
+      "--title",
+      "发布标签",
+      "--text",
+      "发布使用 release 分支",
+      "--tag",
+      " release ",
+      "--tag",
+      "release",
+    )
+
+    assert.equal(remembered.status, 0, remembered.stderr)
+    const stored = JSON.parse(remembered.stdout) as MemoryRecord
+    assert.deepEqual(stored.tags, ["release"])
+    assert.deepEqual(recallIds(dataDir, "--tag", "release"), [stored.id])
+
+    const empty = runCli(
+      "remember",
+      "--data-dir",
+      dataDir,
+      "--owner",
+      "user-1",
+      "--kind",
+      "note",
+      "--title",
+      "空标签",
+      "--text",
+      "不应写入",
+      "--tag",
+      "   ",
+    )
+    assert.notEqual(empty.status, 0)
+    assert.match(empty.stderr, /tags must contain non-empty strings/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("recall validates --limit as an integer in 1..50", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-recall-limit-"))
   try {

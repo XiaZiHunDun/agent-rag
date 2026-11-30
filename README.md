@@ -66,7 +66,9 @@ MCP 客户端配置示例：
 `memory_recall` 支持 `kinds`（按 `MemoryKind` 校验）、`tags`（any-of）、
 `minConfidence`、`includeSensitive` 与 `includeExpired`。`kinds` / `tags` 在
 service 层 trim 后去重，空元素仍报错，CLI、HTTP、MCP 行为一致。
-`memory_remember` 的 `kind` 与 `sensitivity` 会在写入前校验，非法值直接报错。
+`memory_remember` 的 `kind` 与 `sensitivity` 会在写入前校验，非法值直接报错；
+写入的 `tags` 也由同一个 service 归一：trim、按首次出现去重，trim 后为空则拒绝，
+因此 `" release "` 写入后可直接用 `release` 召回。
 
 `memory_stats` 默认只返回 `total` 与 `byScope`；传 `byKind: true` /
 `bySource: true` 才追加对应分组，与 CLI `stats --by-kind --by-source` 对齐。

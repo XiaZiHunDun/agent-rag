@@ -107,6 +107,33 @@ interface NormalizedRecallFilters {
 }
 
 /**
+ * Trim tags and deduplicate them by first occurrence.
+ *
+ * Recalls and writes share this helper so a tag stored as `" release "` is
+ * searchable as `"release"` on every transport. An empty value is rejected
+ * rather than silently dropped.
+ */
+function normalizeTags(raw: readonly string[] | undefined): readonly string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new AgentRagRequestError("tags must be a non-empty array")
+  }
+  const seen = new Set<string>()
+  const normalized: string[] = []
+  for (const value of raw) {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new AgentRagRequestError("tags must contain non-empty strings")
+    }
+    const tag = value.trim()
+    if (!seen.has(tag)) {
+      seen.add(tag)
+      normalized.push(tag)
+    }
+  }
+  return normalized
+}
+
+/**
  * Validate recall filters and normalize the list-valued ones.
  *
  * Every transport (CLI, HTTP, MCP) funnels through this function, so `kinds`
@@ -164,25 +191,7 @@ function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters
     kinds = normalized
   }
 
-  let tags: readonly string[] | undefined
-  if (request.tags !== undefined) {
-    if (!Array.isArray(request.tags) || request.tags.length === 0) {
-      throw new AgentRagRequestError("tags must be a non-empty array")
-    }
-    const seen = new Set<string>()
-    const normalized: string[] = []
-    for (const raw of request.tags) {
-      if (typeof raw !== "string" || raw.trim().length === 0) {
-        throw new AgentRagRequestError("tags must contain non-empty strings")
-      }
-      const tag = raw.trim()
-      if (!seen.has(tag)) {
-        seen.add(tag)
-        normalized.push(tag)
-      }
-    }
-    tags = normalized
-  }
+  const tags = normalizeTags(request.tags)
 
   return {
     ...(kinds === undefined ? {} : { kinds }),
@@ -253,6 +262,7 @@ export class AgentRagService {
 
   async remember(request: RememberRequest): Promise<MemoryRecord> {
     validateRememberRequest(request)
+    const tags = normalizeTags(request.tags)
     const ownerId = this.requireOwner(request.ownerId)
     const scope = request.scope ?? (request.projectId ? "project" : "user")
     if (scope === "project" && !request.projectId) {
@@ -270,7 +280,7 @@ export class AgentRagService {
       title: request.title,
       text: request.text,
       ...(request.facts === undefined ? {} : { facts: request.facts }),
-      ...(request.tags === undefined ? {} : { tags: request.tags }),
+      ...(tags === undefined ? {} : { tags }),
       source: { kind: "manual", ref: `manual:${client}:${randomUUID()}`, client },
       ...(request.confidence === undefined ? {} : { confidence: request.confidence }),
       ...(request.sensitivity === undefined ? {} : { sensitivity: request.sensitivity }),
