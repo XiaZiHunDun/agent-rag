@@ -2,6 +2,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
 import {
+  MEMORY_FEEDBACK_ACTIONS,
+  MEMORY_FEEDBACK_SURFACES,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   type MemoryFacts,
@@ -22,6 +24,7 @@ import type {
   SessionReportInput,
   TaskReportInput,
 } from "@agent-rag/client"
+import type { FeedbackWriteRequest } from "./service.ts"
 
 type OwnerScoped<T> = Omit<T, "ownerId"> & { readonly ownerId?: string }
 
@@ -38,6 +41,9 @@ export interface McpMemoryBackend {
   reportSession(request: OwnerScoped<SessionReportInput>): Promise<ReportResult>
   resolveProject(locator: ProjectLocator): Promise<ProjectIdentity>
   stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats>
+  recordFeedback(
+    request: FeedbackWriteRequest,
+  ): Promise<{ readonly accepted: number; readonly duplicates: number }>
 }
 
 export interface McpServerOptions {
@@ -409,6 +415,42 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.name === undefined ? {} : { name: args.name }),
       }
       return textResult(await service.resolveProject(locator))
+    },
+  )
+
+  server.registerTool(
+    "memory_feedback",
+    {
+      title: "Report recall feedback",
+      description:
+        "Record what happened after a memory was returned by recall/injection: shown, referenced, adopted, corrected or ignored. Feedback is an audit log and never changes ranking.",
+      inputSchema: {
+        recordId: z.string().describe("Id of the memory record the event is about"),
+        action: z.enum(MEMORY_FEEDBACK_ACTIONS).describe("What happened after the hit"),
+        surface: z
+          .enum(MEMORY_FEEDBACK_SURFACES)
+          .optional()
+          .describe("Where the record was returned; defaults to recall"),
+        query: z.string().optional().describe("The recall/injection query that surfaced it"),
+        reason: z.string().optional().describe("Optional short explanation"),
+        occurredAt: z
+          .string()
+          .optional()
+          .describe("ISO time of the event; resend the same value when retrying"),
+      },
+    },
+    async (args) => {
+      const result = await service.recordFeedback({
+        ownerId: requireOwner(),
+        recordId: args.recordId,
+        surface: args.surface ?? "recall",
+        action: args.action,
+        ...(args.query === undefined ? {} : { query: args.query }),
+        ...(args.reason === undefined ? {} : { reason: args.reason }),
+        ...(args.occurredAt === undefined ? {} : { occurredAt: args.occurredAt }),
+        client: defaultClient,
+      })
+      return textResult(result)
     },
   )
 

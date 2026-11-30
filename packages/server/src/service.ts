@@ -10,7 +10,9 @@ import {
   type TaskReportInput,
 } from "@agent-rag/client"
 import {
+  createMemoryFeedback,
   createMemoryRecord,
+  FeedbackValidationError,
   InMemoryProjectionCheckpointStore,
   MAX_MEMORY_LIMIT,
   MEMORY_KINDS,
@@ -18,6 +20,12 @@ import {
   normalizeTags,
   stableMemoryId,
   TagValidationError,
+  type FeedbackQuery,
+  type FeedbackStatsQuery,
+  type MemoryFeedback,
+  type MemoryFeedbackAction,
+  type MemoryFeedbackStats,
+  type MemoryFeedbackSurface,
   type MemoryHit,
   type MemoryKind,
   type MemoryRecord,
@@ -67,6 +75,41 @@ export interface ForgetRequest {
   readonly ownerId?: string
   readonly projectId?: string
 }
+
+/** One recall/injection feedback event (docs/architecture.md §9). */
+export interface FeedbackWriteRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly recordId: string
+  readonly surface: MemoryFeedbackSurface
+  readonly action: MemoryFeedbackAction
+  readonly query?: string
+  readonly reason?: string
+  readonly client?: string
+  readonly occurredAt?: string
+  /** Idempotency key; when omitted it is derived from the event fields. */
+  readonly id?: string
+}
+
+export interface FeedbackListRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly recordId?: string
+  readonly surface?: MemoryFeedbackSurface
+  readonly action?: MemoryFeedbackAction
+  readonly since?: string
+  readonly until?: string
+  readonly limit?: number
+}
+
+export interface FeedbackStatsRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly since?: string
+  readonly until?: string
+}
+
+const MAX_FEEDBACK_BATCH = 100
 
 /** Request-level validation failure; transports map it to HTTP 400. */
 export class AgentRagRequestError extends Error {
@@ -673,6 +716,132 @@ export class AgentRagService {
       await this.store.delete(record.id)
     }
     return matches.length
+  }
+
+  async recordFeedback(
+    request: FeedbackWriteRequest | readonly FeedbackWriteRequest[],
+  ): Promise<{ accepted: number; duplicates: number }> {
+    const requests: readonly FeedbackWriteRequest[] = Array.isArray(request)
+      ? request
+      : [request]
+    if (requests.length === 0) {
+      throw new AgentRagRequestError("at least one feedback event is required")
+    }
+    if (requests.length > MAX_FEEDBACK_BATCH) {
+      throw new AgentRagRequestError(
+        `at most ${MAX_FEEDBACK_BATCH} feedback events per request`,
+      )
+    }
+    const entries: MemoryFeedback[] = []
+    for (const [index, item] of requests.entries()) {
+      entries.push(await this.feedbackEntry(item, index))
+    }
+    return this.store.addFeedback(entries)
+  }
+
+  async listFeedback(request: FeedbackListRequest = {}): Promise<readonly MemoryFeedback[]> {
+    const ownerId = this.requireOwner(request.ownerId)
+    const query: FeedbackQuery = {
+      ownerId,
+      ...(request.projectId === undefined ? {} : { projectId: request.projectId }),
+      ...(request.recordId === undefined ? {} : { recordId: request.recordId }),
+      ...(request.surface === undefined ? {} : { surface: request.surface }),
+      ...(request.action === undefined ? {} : { action: request.action }),
+      ...this.feedbackWindow(request),
+      ...(request.limit === undefined ? {} : { limit: request.limit }),
+    }
+    try {
+      return await this.store.listFeedback(query)
+    } catch (error) {
+      if (error instanceof RangeError) throw new AgentRagRequestError(error.message)
+      throw error
+    }
+  }
+
+  async feedbackStats(request: FeedbackStatsRequest = {}): Promise<MemoryFeedbackStats> {
+    const ownerId = this.requireOwner(request.ownerId)
+    return this.store.feedbackStats({
+      ownerId,
+      ...(request.projectId === undefined ? {} : { projectId: request.projectId }),
+      ...this.feedbackWindow(request),
+    })
+  }
+
+  private feedbackWindow(request: FeedbackStatsRequest): {
+    since?: string
+    until?: string
+  } {
+    for (const key of ["since", "until"] as const) {
+      const value = request[key]
+      if (value !== undefined && !Number.isFinite(Date.parse(value))) {
+        throw new AgentRagRequestError(`${key} must be an ISO date`)
+      }
+    }
+    return {
+      ...(request.since === undefined ? {} : { since: request.since }),
+      ...(request.until === undefined ? {} : { until: request.until }),
+    }
+  }
+
+  /**
+   * Validate one event against the knowledge store before it is appended.
+   *
+   * Candidates are excluded from recall/injection by default, so they cannot
+   * legitimately receive feedback: the owner must confirm them first. The
+   * lookup also fills `projectId` from the record when the caller omitted it.
+   */
+  private async feedbackEntry(
+    request: FeedbackWriteRequest,
+    index: number,
+  ): Promise<MemoryFeedback> {
+    const ownerId = this.requireOwner(request.ownerId)
+    if (typeof request.recordId !== "string" || request.recordId.trim().length === 0) {
+      throw new AgentRagRequestError(`events[${index}].recordId is required`)
+    }
+    const record = await this.store.get(request.recordId)
+    if (record === null) {
+      throw new AgentRagRequestError(`events[${index}].recordId not found: ${request.recordId}`)
+    }
+    if (record.ownerId !== ownerId) {
+      throw new AgentRagRequestError(
+        `events[${index}].recordId belongs to another owner: ${request.recordId}`,
+      )
+    }
+    if (record.status === "candidate") {
+      throw new AgentRagRequestError(
+        `events[${index}].recordId is a candidate and cannot receive feedback: ${request.recordId}`,
+      )
+    }
+    if (
+      request.projectId !== undefined &&
+      record.projectId !== undefined &&
+      request.projectId !== record.projectId
+    ) {
+      throw new AgentRagRequestError(
+        `events[${index}].projectId does not match record ${request.recordId}`,
+      )
+    }
+    try {
+      return createMemoryFeedback({
+        ...(request.id === undefined ? {} : { id: request.id }),
+        ownerId,
+        ...(request.projectId === undefined && record.projectId === undefined
+          ? {}
+          : { projectId: request.projectId ?? record.projectId }),
+        recordId: request.recordId,
+        surface: request.surface,
+        action: request.action,
+        ...(request.query === undefined ? {} : { query: request.query }),
+        ...(request.reason === undefined ? {} : { reason: request.reason }),
+        ...(request.client === undefined ? {} : { sourceClient: request.client }),
+        ...(request.occurredAt === undefined ? {} : { occurredAt: request.occurredAt }),
+      })
+    } catch (error) {
+      if (error instanceof FeedbackValidationError) {
+        throw new AgentRagRequestError(`events[${index}]: ${error.issues.join("; ")}`)
+      }
+      throw error
+    }
   }
 
   private async resolveProjectId(request: TaskReportRequest): Promise<string> {

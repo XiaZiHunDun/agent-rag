@@ -68,6 +68,21 @@ agent-rag 是**个人开发助手的长期记忆库**：
 | `checksum` | title + text + facts 的稳定哈希，用于跨端去重 |
 | `createdAt` / `updatedAt` | ISO 时间 |
 
+另有独立的反馈事件 `MemoryFeedback`（不进知识索引、不参与打分）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 幂等键；省略时由 `ownerId + recordId + surface + action + query + occurredAt` 派生 |
+| `ownerId` / `projectId` | 归属；`projectId` 省略时取记录自身的项目 |
+| `recordId` | 被反馈的记录；必须存在、属于同一 owner，且不能是 `candidate` |
+| `surface` | `recall` / `inject` |
+| `action` | `shown` / `referenced` / `adopted` / `corrected` / `ignored` |
+| `query` / `reason` | 可选文本：触发召回/注入的查询、简短说明 |
+| `sourceClient` | 上报反馈的助手 |
+| `occurredAt` / `createdAt` | 事件时间（ISO，重试需重发）/ 服务端接收时间 |
+
+删除记录或作用域时，相关反馈一并删除，避免统计指向已不存在的记录。
+
 ## 5. 作用域与权限
 
 - **user scope**：`ownerId` 必填，`projectId` 必须省略。
@@ -163,6 +178,23 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 
 - 无命中时返回空字符串，助手可跳过注入。
 
+### 反馈
+
+召回/注入是"读"，反馈是读之后发生的事：`shown`（展示）、`referenced`（被引用）、
+`adopted`（被采纳）、`corrected`（被修正）、`ignored`（被忽略）。
+
+- **旁路存储**：反馈写入独立的表/集合（SQLite `memory_feedback`、Postgres
+  `agent_rag_feedback`、JSON snapshot `feedback[]`），不进入 FTS 索引，也不参与
+  排序打分；写反馈不会改变任何 `MemoryRecord`。
+- **幂等**：同一 `id`（或同字段 + 同一 `occurredAt`）只保留一行，重复写入计入
+  `duplicates`；自动重试应显式带 `occurredAt` 或 `id`。
+- **只对可召回记录反馈**：`candidate` 默认被召回/注入过滤，因此也不能收到反馈；
+  必须先确认（重新写入 `status: confirmed`）再反馈。
+- **只按 owner 读**：列表与统计都带 `ownerId`，可选 `projectId`、`recordId`、
+  `surface`、`action`、时间窗；`/v1/stats?byFeedback=1` 附带按 action/surface 的计数。
+- **用途**：评估注入命中率、发现长期被忽略的记忆，为后续排序调整提供证据。当前
+  版本只积累数据，不自动调整排序。
+
 ## 10. 多端接入
 
 | 方式 | 适用 | 说明 |
@@ -181,8 +213,12 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 - **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。查询词按 OR 组合（与内存 BM25 一致），`tags` 条件下推到 SQL 后再 `LIMIT`，避免过滤前截断导致漏召回。
 - **后续**：打磨 SQLite FTS5 适配（排序/短语加成、迁移与备份）、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 
-`TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats）是存储可替换的边界。
-`listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
+`TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats/addFeedback/listFeedback/feedbackStats）
+是存储可替换的边界。`listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
+反馈相关方法的三类实现：JSON 快照从 `version: 1` 升到 `version: 2`（新增 `feedback: []`，
+仍可读 v1 文件；有反馈写入时才改写为 v2）、SQLite 新建 `memory_feedback` 表
+（`owner_id, project_id, occurred_at_ms` 索引 + `record_id` 索引，`INSERT OR IGNORE` 幂等）、
+Postgres 新建 `agent_rag_feedback` 表（`ON CONFLICT (id) DO NOTHING`）。
 
 ### 11.1 JSON 单文件写入限制
 

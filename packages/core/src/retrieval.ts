@@ -1,5 +1,11 @@
 import type { MemoryKind, MemoryRecord } from "./memory-record.ts"
 import type { MemoryScopeRef } from "./scope.ts"
+import type {
+  FeedbackQuery,
+  FeedbackStatsQuery,
+  MemoryFeedback,
+  MemoryFeedbackStats,
+} from "./feedback.ts"
 
 export const DEFAULT_MEMORY_LIMIT = 10
 export const MAX_MEMORY_LIMIT = 50
@@ -71,6 +77,20 @@ export interface TextMemoryStore {
    */
   listAll(): Promise<readonly MemoryRecord[]>
   stats(): Promise<MemoryStoreStats>
+  /**
+   * Append feedback events (docs/architecture.md §9).
+   *
+   * Rows whose id already exists are counted as `duplicates` and left untouched,
+   * so a retried report is safe. Feedback lives in its own table/collection: it
+   * is not indexed for retrieval and does not influence scoring.
+   */
+  addFeedback(entries: readonly MemoryFeedback[]): Promise<{
+    readonly accepted: number
+    readonly duplicates: number
+  }>
+  /** Newest first. Deleting a record also deletes its feedback rows. */
+  listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]>
+  feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats>
 }
 
 /** Resolve the recall limit, rejecting invalid values instead of clamping. */

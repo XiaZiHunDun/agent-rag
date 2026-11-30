@@ -311,6 +311,7 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 | --- | --- | --- |
 | `byKind` | `true` / `false` / `1` / `0` | 为 `true` 或 `1` 时追加 `byKind` |
 | `bySource` | `true` / `false` / `1` / `0` | 为 `true` 或 `1` 时追加 `bySource` |
+| `byFeedback` | `true` / `false` / `1` / `0` | 为 `true` 或 `1` 时追加 `feedback`（反馈计数，见 §反馈） |
 
 例如 `GET /v1/stats?byKind=true&bySource=1`：
 
@@ -336,6 +337,80 @@ SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `
 的 scope 键，项目列表也会展示所有本地路径。它们面向单 token/单信任域部署；多租户应
 每个 owner 独立部署或前置网关过滤，而不是依赖这两个接口做隔离。
 
+---
+
+## 反馈（recall feedback）
+
+反馈记录"记忆被召回/注入之后发生了什么"，是**独立事件表**：不进全文索引、不参与
+排序打分，也不会改变任何记录。它用于事后评估（例如"注入的约定有多少被真正采纳"）。
+
+| 字段 | 取值 |
+| --- | --- |
+| `surface` | `recall`（召回）或 `inject`（上下文注入） |
+| `action` | `shown`（展示）/ `referenced`（被引用）/ `adopted`（被采纳）/ `corrected`（被修正）/ `ignored`（被忽略） |
+| `recordId` | 必须存在、属于同一 `ownerId`，且不是 `candidate`（未确认的候选不参与召回，也不能收到反馈） |
+| `query` / `reason` | 可选文本；`query` 为触发召回/注入的查询，`reason` 为简短说明 |
+| `occurredAt` | 事件发生时间（ISO）；重试时重发同一值即可幂等 |
+| `id` | 可选幂等键；省略时由 `ownerId + recordId + surface + action + query + occurredAt` 派生 |
+
+> 幂等：同一 `id`（或同一组字段 + 同一 `occurredAt`）重复写入只会保留第一行，
+> 响应里的 `duplicates` 会计数。省略 `occurredAt` 时服务端用当前时间，**重试会产生新行**，
+> 因此自动重试应显式传 `occurredAt` 或 `id`。
+
+### POST /v1/feedback
+
+单条写入：
+
+```json
+{
+  "ownerId": "user_me",
+  "recordId": "mem_ab12cd34",
+  "surface": "recall",
+  "action": "adopted",
+  "query": "发布分支",
+  "reason": "owner 采用了这条约定",
+  "client": "dsh-wfxm",
+  "occurredAt": "2026-11-30T10:00:00.000Z"
+}
+```
+
+批量写入（一次最多 100 条，任一条非法则整批不写入）：
+
+```json
+{
+  "events": [
+    { "recordId": "mem_a", "surface": "recall", "action": "shown", "occurredAt": "2026-11-30T10:00:00.000Z" },
+    { "recordId": "mem_b", "surface": "inject", "action": "ignored", "occurredAt": "2026-11-30T10:01:00.000Z" }
+  ]
+}
+```
+
+响应：
+
+```json
+{ "accepted": 2, "duplicates": 0 }
+```
+
+`projectId` 省略时取记录自身的项目；显式传入但与记录不一致返回 400。
+
+### GET /v1/feedback
+
+按 `ownerId`（必填，或使用服务端默认 owner）读取事件，最新在前。可选过滤：
+`projectId`、`recordId`、`surface`、`action`、`since`、`until`（按 `occurredAt`，
+闭区间）、`limit`（1..1000，默认 100）。
+
+```json
+{ "events": [ { "id": "…", "recordId": "mem_a", "surface": "recall", "action": "shown", "occurredAt": "…", "createdAt": "…" } ] }
+```
+
+### GET /v1/feedback/stats
+
+同一组过滤条件，返回 `{ total, byAction, bySurface }`：
+
+```json
+{ "total": 3, "byAction": { "shown": 1, "adopted": 2 }, "bySurface": { "recall": 2, "inject": 1 } }
+```
+
 ### 状态码
 
 | 状态码 | 含义 |
@@ -360,6 +435,7 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | `memory_report_task` | `taskId`, `goal`, `summary`, `status`, `projectId?`, `project?`, `changedFiles?`, `tests?`, `items?` | `{ projectId, written, recordIds, issues }` |
 | `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?`（`facts[].kind?` 须为 `MemoryKind`；`facts[].tags?`、`facts[].confidence?` 0..1、`facts[].sensitivity?` 为 `normal` / `private` / `secret`） | `{ written, recordIds, issues }` |
 | `project_resolve` | `remoteUrl?`, `localPath?`, `name?` | `ProjectIdentity` |
+| `memory_feedback` | `recordId`, `action`, `surface?`（默认 `recall`）, `query?`, `reason?`, `occurredAt?` | `{ accepted, duplicates }` |
 | `memory_stats` | `byKind?`, `bySource?` | 默认 `{ total, byScope }`；对应参数为 `true` 时追加 `byKind` / `bySource` |
 
 `memory_stats` 与 CLI `stats` 对齐：默认只返回 `total` 与 `byScope`；只有
@@ -383,6 +459,10 @@ core 抛 `MemoryValidationError`，且不会留下已写入的新记录。
 显式传入 `projectId` 且 `scope=user` 同样报错，不会静默改查/改写 user scope。
 `memory_report_task` / `memory_report_session` 的 `tests`、`facts`、`profile`
 校验与 HTTP 相同，非法时返回 `isError`。
+`memory_feedback` 只写反馈事件：`action` 在参数解析期按
+`shown|referenced|adopted|corrected|ignored` 校验，`surface` 只能是
+`recall|inject`；记录不存在、不属于当前 owner 或是 `candidate` 时返回 `isError`，
+不会写入任何事件。
 `memory_report_task` 的 `items[].kind` 仍只接受 `decision` / `convention` /
 `recipe` / `issue` / `note` / `task_summary` 子集。`memory_report_session` 的
 `facts[].kind` 则在参数解析期按完整 `MEMORY_KINDS` 枚举校验，非法值直接返回
@@ -397,6 +477,7 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 2. 执行中遇到明确约定/决策：`memory_remember(...)`。
 3. 任务结束：`memory_report_task(...)`，把结论沉淀到项目作用域。
 4. 用户画像有变化：`memory_report_session(...)`。
+5. 命中记忆被采纳/修正/忽略时：`memory_feedback(...)`，带上 `occurredAt` 便于重试幂等。
 
 ## CLI
 
@@ -419,6 +500,7 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 | `recall [query]` | 按作用域召回，支持 kind / tag / 置信度过滤与过期、敏感记录开关 |
 | `inject` | 生成可注入的上下文块 |
 | `stats [--by-kind] [--by-source]` | 输出记录计数 |
+| `feedback add\|list\|stats [--record <id>] [--action <action>] [--surface <s>] [--query <t>] [--reason <t>] [--occurred-at <ISO>] [--since <time>] [--until <time>] [--limit <n>]` | 写入/读取召回反馈，或输出按 action 的计数 |
 | `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--timezone <IANA>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
 | `import --in <path> [--force]` | 从 JSONL 按 id + checksum 导入；冲突默认整批不写入，`--force` 覆盖 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
@@ -528,6 +610,24 @@ agent-rag stats --by-kind --by-source
   "bySource": { "wfxm": 2, "unknown": 1 }
 }
 ```
+
+### `feedback add|list|stats`
+
+```bash
+# 记录一条"被采纳"反馈（occurredAt 固定后，重试是幂等的）
+agent-rag feedback add --owner user_me --record mem_ab12cd34 \
+  --action adopted --query "发布分支" --occurred-at 2026-11-30T10:00:00.000Z
+
+# 读取最近事件（可按 record / action / surface / 时间过滤）
+agent-rag feedback list --owner user_me --since 2026-11-01
+
+# 按 action 汇总
+agent-rag feedback stats --owner user_me --stats
+```
+
+`add` 要求 `--record` 与 `--action`；记录不存在、不属于当前 owner 或是 `candidate`
+时退出码为 1，不写入任何事件。`list` 默认最新在前，`--limit` 范围 1..1000。
+`stats` 子命令与 `--stats` 等价。
 
 ### `export --out <path>`
 

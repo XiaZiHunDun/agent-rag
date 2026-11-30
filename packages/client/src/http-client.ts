@@ -1,4 +1,6 @@
 import type {
+  MemoryFeedbackAction,
+  MemoryFeedbackSurface,
   MemoryHit,
   MemoryRecord,
   MemoryStatsOptions,
@@ -61,6 +63,20 @@ export interface AgentRagHttpForgetRequest {
 }
 
 type OwnerScoped<T> = Omit<T, "ownerId"> & { readonly ownerId?: string }
+
+/** One recall/injection feedback event sent to `POST /v1/feedback`. */
+export interface FeedbackReportRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly recordId: string
+  readonly surface: MemoryFeedbackSurface
+  readonly action: MemoryFeedbackAction
+  readonly query?: string
+  readonly reason?: string
+  readonly client?: string
+  readonly occurredAt?: string
+  readonly id?: string
+}
 
 /**
  * HTTP client for a shared agent-rag server.
@@ -138,6 +154,16 @@ export class AgentRagHttpClient {
       "/v1/projects",
     )
     return result.projects
+  }
+
+  async recordFeedback(
+    request: OwnerScoped<FeedbackReportRequest>,
+  ): Promise<{ readonly accepted: number; readonly duplicates: number }> {
+    return this.call<{ accepted: number; duplicates: number }>(
+      "POST",
+      "/v1/feedback",
+      this.withWriteDefaults(request),
+    )
   }
 
   async stats(options: MemoryStatsOptions = {}): Promise<MemoryStoreStats> {

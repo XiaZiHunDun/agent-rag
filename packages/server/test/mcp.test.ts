@@ -50,6 +50,7 @@ test("mcp server exposes memory tools and shares the service state", async () =>
     const names = tools.map((tool) => tool.name).sort()
     assert.deepEqual(names, [
       "memory_context",
+      "memory_feedback",
       "memory_recall",
       "memory_remember",
       "memory_report_session",
@@ -373,6 +374,7 @@ test("mcp rejects an invalid memory kind before reaching the service", async () 
     reportSession: (request) => service.reportSession(request),
     resolveProject: (locator) => service.resolveProject(locator),
     stats: () => service.stats(),
+    recordFeedback: (request) => service.recordFeedback(request),
   }
   const server = createMcpServer({ service: capturingService, defaultOwnerId: "user-1" })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -496,6 +498,7 @@ test("mcp memory_report_session rejects invalid fact kind, confidence and sensit
     },
     resolveProject: (locator) => service.resolveProject(locator),
     stats: () => service.stats(),
+    recordFeedback: (request) => service.recordFeedback(request),
   }
   const server = createMcpServer({ service: capturingService, defaultOwnerId: "user-1" })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()

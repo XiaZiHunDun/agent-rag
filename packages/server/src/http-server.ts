@@ -1,9 +1,13 @@
 import { timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import {
+  MEMORY_FEEDBACK_ACTIONS,
+  MEMORY_FEEDBACK_SURFACES,
   MemoryValidationError,
   ProjectIdentityError,
   type MemoryFacts,
+  type MemoryFeedbackAction,
+  type MemoryFeedbackSurface,
   type ProjectLocator,
 } from "@agent-rag/core"
 import type {
@@ -14,7 +18,11 @@ import type {
   SessionProfileInput,
   TaskReportInput,
 } from "@agent-rag/client"
-import { AgentRagRequestError, type AgentRagService } from "./service.ts"
+import {
+  AgentRagRequestError,
+  type AgentRagService,
+  type FeedbackWriteRequest,
+} from "./service.ts"
 
 type TaskTests = NonNullable<TaskReportInput["tests"]>
 
@@ -143,6 +151,105 @@ function optionalObjectArray<T>(body: Record<string, unknown>, key: string): T[]
   return value as T[]
 }
 
+function feedbackSurface(body: Record<string, unknown>): MemoryFeedbackSurface {
+  const value = requiredString(body, "surface")
+  if (!MEMORY_FEEDBACK_SURFACES.includes(value as MemoryFeedbackSurface)) {
+    throw new HttpError(400, `surface must be one of ${MEMORY_FEEDBACK_SURFACES.join("|")}`)
+  }
+  return value as MemoryFeedbackSurface
+}
+
+function feedbackAction(body: Record<string, unknown>): MemoryFeedbackAction {
+  const value = requiredString(body, "action")
+  if (!MEMORY_FEEDBACK_ACTIONS.includes(value as MemoryFeedbackAction)) {
+    throw new HttpError(400, `action must be one of ${MEMORY_FEEDBACK_ACTIONS.join("|")}`)
+  }
+  return value as MemoryFeedbackAction
+}
+
+/** One event object from `POST /v1/feedback` (single body or `events[]` item). */
+function readFeedbackEvent(body: Record<string, unknown>): FeedbackWriteRequest {
+  const ownerId = optionalString(body, "ownerId")
+  const projectId = optionalString(body, "projectId")
+  const query = optionalString(body, "query")
+  const reason = optionalString(body, "reason")
+  const client = optionalString(body, "client")
+  const occurredAt = optionalString(body, "occurredAt")
+  const id = optionalString(body, "id")
+  return {
+    ...(ownerId === undefined ? {} : { ownerId }),
+    ...(projectId === undefined ? {} : { projectId }),
+    recordId: requiredString(body, "recordId"),
+    surface: feedbackSurface(body),
+    action: feedbackAction(body),
+    ...(query === undefined ? {} : { query }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(client === undefined ? {} : { client }),
+    ...(occurredAt === undefined ? {} : { occurredAt }),
+    ...(id === undefined ? {} : { id }),
+  }
+}
+
+function queryString(params: URLSearchParams, key: string): string | undefined {
+  const value = params.get(key)
+  if (value === null) return undefined
+  if (value.trim().length === 0) throw new HttpError(400, `${key} must not be empty`)
+  return value
+}
+
+function queryEnum<T extends string>(
+  params: URLSearchParams,
+  key: string,
+  allowed: readonly T[],
+): T | undefined {
+  const value = queryString(params, key)
+  if (value === undefined) return undefined
+  if (!allowed.includes(value as T)) {
+    throw new HttpError(400, `${key} must be one of ${allowed.join("|")}`)
+  }
+  return value as T
+}
+
+function queryLimit(params: URLSearchParams): number | undefined {
+  const raw = queryString(params, "limit")
+  if (raw === undefined) return undefined
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1) {
+    throw new HttpError(400, "limit must be a positive integer")
+  }
+  return value
+}
+
+function feedbackQueryFromUrl(params: URLSearchParams): {
+  ownerId?: string
+  projectId?: string
+  recordId?: string
+  surface?: MemoryFeedbackSurface
+  action?: MemoryFeedbackAction
+  since?: string
+  until?: string
+  limit?: number
+} {
+  const ownerId = queryString(params, "ownerId")
+  const projectId = queryString(params, "projectId")
+  const recordId = queryString(params, "recordId")
+  const surface = queryEnum(params, "surface", MEMORY_FEEDBACK_SURFACES)
+  const action = queryEnum(params, "action", MEMORY_FEEDBACK_ACTIONS)
+  const since = queryString(params, "since")
+  const until = queryString(params, "until")
+  const limit = queryLimit(params)
+  return {
+    ...(ownerId === undefined ? {} : { ownerId }),
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(recordId === undefined ? {} : { recordId }),
+    ...(surface === undefined ? {} : { surface }),
+    ...(action === undefined ? {} : { action }),
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
+    ...(limit === undefined ? {} : { limit }),
+  }
+}
+
 function statusFor(error: unknown): number {
   if (error instanceof HttpError) return error.status
   if (
@@ -199,6 +306,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
         if (request.method === "GET" && path === "/v1/stats") {
           const byKind = queryBoolean(url.searchParams, "byKind")
           const bySource = queryBoolean(url.searchParams, "bySource")
+          const byFeedback = queryBoolean(url.searchParams, "byFeedback")
           const stats = await service.stats({
             byKind: byKind === true,
             bySource: bySource === true,
@@ -208,7 +316,18 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             byScope: stats.byScope,
             ...(byKind === true ? { byKind: stats.byKind ?? {} } : {}),
             ...(bySource === true ? { bySource: stats.bySource ?? {} } : {}),
+            ...(byFeedback === true ? { feedback: await service.feedbackStats() } : {}),
           })
+          return
+        }
+        if (request.method === "GET" && path === "/v1/feedback") {
+          const events = await service.listFeedback(feedbackQueryFromUrl(url.searchParams))
+          sendJson(response, 200, { events })
+          return
+        }
+        if (request.method === "GET" && path === "/v1/feedback/stats") {
+          const stats = await service.feedbackStats(feedbackQueryFromUrl(url.searchParams))
+          sendJson(response, 200, stats)
           return
         }
         if (request.method === "GET" && path === "/v1/projects") {
@@ -333,6 +452,25 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "POST" && path === "/v1/feedback") {
+          const events = body["events"]
+          let write: FeedbackWriteRequest | FeedbackWriteRequest[]
+          if (events === undefined) {
+            write = readFeedbackEvent(body)
+          } else if (!Array.isArray(events)) {
+            throw new HttpError(400, "events must be an array")
+          } else {
+            write = events.map((item, index) => {
+              if (typeof item !== "object" || item === null || Array.isArray(item)) {
+                throw new HttpError(400, `events[${index}] must be an object`)
+              }
+              return readFeedbackEvent(item as Record<string, unknown>)
+            })
+          }
+          sendJson(response, 200, await service.recordFeedback(write))
+          return
+        }
+
         if (request.method === "POST" && path === "/v1/tasks/report") {
           const status = requiredString(body, "status")
           if (status !== "completed" && status !== "failed" && status !== "partial") {
@@ -439,6 +577,8 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/remember" ||
           path === "/v1/tasks/report" ||
           path === "/v1/sessions/report" ||
+          path === "/v1/feedback" ||
+          path === "/v1/feedback/stats" ||
           path === "/v1/forget" ||
           path === "/v1/projects/resolve"
         ) {

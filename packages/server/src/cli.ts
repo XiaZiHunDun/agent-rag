@@ -2,12 +2,16 @@ import { chmod, open, readFile, writeFile } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { AgentRagHttpClient, collectInjection } from "@agent-rag/client"
 import {
+  MEMORY_FEEDBACK_ACTIONS,
+  MEMORY_FEEDBACK_SURFACES,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   isExpired,
   memoryChecksum,
   recordMatchesScope,
   type MemoryFacts,
+  type MemoryFeedbackAction,
+  type MemoryFeedbackSurface,
   type MemoryKind,
   type MemoryRecord,
   type MemoryScope,
@@ -72,6 +76,13 @@ interface CliValues {
   readonly since?: string
   readonly until?: string
   readonly timezone?: string
+  readonly record?: string
+  readonly action?: string
+  readonly surface?: string
+  readonly query?: string
+  readonly reason?: string
+  readonly "occurred-at"?: string
+  readonly stats?: boolean
   readonly out?: string
   readonly in?: string
   readonly id?: string
@@ -99,6 +110,7 @@ Commands:
   purge --expired         Delete every record whose validTo has passed
   resolve                 Resolve a project locator to a stable projectId
   stats                   Print record counts by scope, kind or source
+  feedback add|list|stats Record or read recall/injection feedback
   export --out <path>     Export all memory records as JSONL
   import --in <path>      Import memory records from a JSONL file
                           (add --force to overwrite conflicting ids)
@@ -163,6 +175,21 @@ stats options:
   --by-kind               Include per-kind record counts
   --by-source             Include per-source.client record counts; records
                           without source.client are counted as unknown
+
+feedback options:
+  add                     Append one event; requires --record and --action
+  list                    Print matching events, newest first (default)
+  stats                   Print totals grouped by action and surface
+  --record <id>           Memory record the event is about (required for add)
+  --action <action>       shown|referenced|adopted|corrected|ignored
+                          (required for add; a filter for list/stats)
+  --surface <surface>     recall|inject (default for add: recall)
+  --query <text>          The recall/injection query that surfaced the record
+  --reason <text>         Optional short explanation
+  --occurred-at <ISO>     Event time; resend the same value to retry idempotently
+  --since/--until <time>  Filter events by occurredAt (inclusive)
+  --limit <n>             Max events for list (1..1000, default: 100)
+  --stats                 Same as the "stats" subcommand
 
 migrate options:
   --to sqlite             Target store (only sqlite is supported)
@@ -445,6 +472,93 @@ async function commandStats(values: CliValues): Promise<void> {
   if (values["by-kind"]) output.byKind = stats.byKind ?? {}
   if (values["by-source"]) output.bySource = stats.bySource ?? {}
   console.log(JSON.stringify(output, null, 2))
+}
+
+function parseFeedbackAction(raw: string | undefined): MemoryFeedbackAction | undefined {
+  if (raw === undefined) return undefined
+  if (!MEMORY_FEEDBACK_ACTIONS.includes(raw as MemoryFeedbackAction)) {
+    throw new Error(
+      `invalid --action: ${raw} (expected ${MEMORY_FEEDBACK_ACTIONS.join("|")})`,
+    )
+  }
+  return raw as MemoryFeedbackAction
+}
+
+function parseFeedbackSurface(raw: string | undefined): MemoryFeedbackSurface | undefined {
+  if (raw === undefined) return undefined
+  if (!MEMORY_FEEDBACK_SURFACES.includes(raw as MemoryFeedbackSurface)) {
+    throw new Error(
+      `invalid --surface: ${raw} (expected ${MEMORY_FEEDBACK_SURFACES.join("|")})`,
+    )
+  }
+  return raw as MemoryFeedbackSurface
+}
+
+async function commandFeedback(
+  values: CliValues,
+  positionals: readonly string[],
+): Promise<void> {
+  const subcommand = positionals[0] ?? (values.stats === true ? "stats" : "list")
+  if (subcommand !== "add" && subcommand !== "list" && subcommand !== "stats") {
+    throw new Error(`unknown feedback subcommand: ${subcommand} (expected add, list or stats)`)
+  }
+  const stores = await loadStores(values)
+  const projectId = await resolveProjectId(stores, values)
+  const service = createService(stores, values, projectId)
+  const ownerId = requireOwner(values)
+  const since = values.since
+  const until = values.until
+  const window = {
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
+    ...(projectId === undefined ? {} : { projectId }),
+  }
+  const surface = parseFeedbackSurface(values.surface)
+  const action = parseFeedbackAction(values.action)
+
+  if (subcommand === "add") {
+    const recordId = values.record
+    if (!recordId) throw new Error("feedback add requires --record <id>")
+    if (!action) throw new Error("feedback add requires --action <action>")
+    const result = await service.recordFeedback({
+      ownerId,
+      ...window,
+      recordId,
+      surface: surface ?? "recall",
+      action,
+      ...(values.query === undefined ? {} : { query: values.query }),
+      ...(values.reason === undefined ? {} : { reason: values.reason }),
+      ...(values["occurred-at"] === undefined ? {} : { occurredAt: values["occurred-at"] }),
+      client: values.client ?? process.env["AGENT_RAG_CLIENT"] ?? "cli",
+    })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+
+  if (subcommand === "stats") {
+    const stats = await service.feedbackStats({
+      ownerId,
+      ...(since === undefined ? {} : { since }),
+      ...(until === undefined ? {} : { until }),
+      ...(projectId === undefined ? {} : { projectId }),
+    })
+    console.log(JSON.stringify(stats, null, 2))
+    return
+  }
+
+  const limit = values.limit === undefined ? undefined : Number(values.limit)
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+    throw new Error("invalid --limit: expected a positive integer")
+  }
+  const events = await service.listFeedback({
+    ownerId,
+    ...window,
+    ...(values.record === undefined ? {} : { recordId: values.record }),
+    ...(surface === undefined ? {} : { surface }),
+    ...(action === undefined ? {} : { action }),
+    ...(limit === undefined ? {} : { limit }),
+  })
+  console.log(JSON.stringify({ events }, null, 2))
 }
 
 function parseExportScope(raw: string | undefined): MemoryScope | undefined {
@@ -1319,6 +1433,13 @@ async function main(): Promise<void> {
     "include-sensitive": { type: "boolean" as const },
     "by-kind": { type: "boolean" as const },
     "by-source": { type: "boolean" as const },
+    record: { type: "string" as const },
+    action: { type: "string" as const },
+    surface: { type: "string" as const },
+    query: { type: "string" as const },
+    reason: { type: "string" as const },
+    "occurred-at": { type: "string" as const },
+    stats: { type: "boolean" as const },
     out: { type: "string" as const },
     in: { type: "string" as const },
     id: { type: "string" as const },
@@ -1342,7 +1463,13 @@ async function main(): Promise<void> {
           until: { type: "string" as const },
           timezone: { type: "string" as const },
         }
-      : commonOptions
+      : command === "feedback"
+        ? {
+            ...commonOptions,
+            since: { type: "string" as const },
+            until: { type: "string" as const },
+          }
+        : commonOptions
 
   // recall accepts repeatable --kind filters; remember keeps its single value
   // (repeating it still resolves to the last value, as before).
@@ -1375,6 +1502,9 @@ async function main(): Promise<void> {
       return
     case "stats":
       await commandStats(cliValues)
+      return
+    case "feedback":
+      await commandFeedback(cliValues, positionals)
       return
     case "export":
       await commandExport(cliValues)

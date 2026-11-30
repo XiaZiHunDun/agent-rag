@@ -1,13 +1,22 @@
 import {
+  FeedbackValidationError,
   MemoryValidationError,
+  feedbackMatchesQuery,
   isExpired,
   recordMatchesScope,
+  resolveFeedbackLimit,
   resolveLimit,
   scopeKey,
+  summarizeFeedback,
+  validateMemoryFeedback,
   validateMemoryRecord,
   validateScopeRef,
 } from "@agent-rag/core"
 import type {
+  FeedbackQuery,
+  FeedbackStatsQuery,
+  MemoryFeedback,
+  MemoryFeedbackStats,
   MemoryHit,
   MemoryQuery,
   MemoryRecord,
@@ -25,6 +34,7 @@ import { TextIndex, factValuesText } from "./text-index.ts"
 export class InMemoryTextStore implements TextMemoryStore {
   private readonly records = new Map<string, MemoryRecord>()
   private readonly index = new TextIndex()
+  private readonly feedback = new Map<string, MemoryFeedback>()
 
   async upsert(record: MemoryRecord): Promise<void> {
     this.upsertSync(record)
@@ -56,6 +66,55 @@ export class InMemoryTextStore implements TextMemoryStore {
       deleted += 1
     }
     return deleted
+  }
+
+  async addFeedback(
+    entries: readonly MemoryFeedback[],
+  ): Promise<{ accepted: number; duplicates: number }> {
+    for (const [index, entry] of entries.entries()) {
+      const issues = validateMemoryFeedback(entry)
+      if (issues.length > 0) {
+        throw new FeedbackValidationError(issues.map((issue) => `entries[${index}]: ${issue}`))
+      }
+    }
+    let accepted = 0
+    let duplicates = 0
+    for (const entry of entries) {
+      if (this.feedback.has(entry.id)) {
+        duplicates += 1
+        continue
+      }
+      this.feedback.set(entry.id, entry)
+      accepted += 1
+    }
+    return { accepted, duplicates }
+  }
+
+  async listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]> {
+    const limit = resolveFeedbackLimit(query.limit)
+    return [...this.feedback.values()]
+      .filter((entry) => feedbackMatchesQuery(entry, query))
+      .sort(
+        (a, b) =>
+          Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || a.id.localeCompare(b.id),
+      )
+      .slice(0, limit)
+  }
+
+  async feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats> {
+    return summarizeFeedback(
+      [...this.feedback.values()].filter((entry) => feedbackMatchesQuery(entry, query)),
+    )
+  }
+
+  /** Snapshot of feedback for JSON persistence (sorted by id). */
+  feedbackSnapshot(): readonly MemoryFeedback[] {
+    return [...this.feedback.values()].sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  /** Seed feedback loaded from a snapshot file; ids already present are kept. */
+  async loadFeedback(entries: readonly MemoryFeedback[]): Promise<void> {
+    await this.addFeedback(entries)
   }
 
   async search(query: MemoryQuery): Promise<readonly MemoryHit[]> {
@@ -148,5 +207,9 @@ export class InMemoryTextStore implements TextMemoryStore {
     if (!this.records.has(id)) return
     this.records.delete(id)
     this.index.remove(id)
+    // Feedback is evidence about a record; it must not outlive the record.
+    for (const [feedbackId, entry] of [...this.feedback]) {
+      if (entry.recordId === id) this.feedback.delete(feedbackId)
+    }
   }
 }

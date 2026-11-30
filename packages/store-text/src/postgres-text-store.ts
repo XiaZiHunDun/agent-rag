@@ -1,13 +1,20 @@
 import {
+  FeedbackValidationError,
   MemoryValidationError,
   recordMatchesScope,
+  resolveFeedbackLimit,
   resolveLimit,
   scopeKey,
+  validateMemoryFeedback,
   validateMemoryRecord,
   validateScopeRef,
 } from "@agent-rag/core"
 import type {
+  FeedbackQuery,
+  FeedbackStatsQuery,
   MemoryFacts,
+  MemoryFeedback,
+  MemoryFeedbackStats,
   MemoryHit,
   MemoryQuery,
   MemoryRecord,
@@ -50,6 +57,37 @@ interface MemoryRow {
 }
 
 const TABLE = "agent_rag_memory"
+const FEEDBACK_TABLE = "agent_rag_feedback"
+
+interface FeedbackRow {
+  readonly id: string
+  readonly record_id: string
+  readonly owner_id: string
+  readonly project_id: string
+  readonly surface: string
+  readonly action: string
+  readonly query_text: string
+  readonly reason: string | null
+  readonly source_client: string | null
+  readonly occurred_at: unknown
+  readonly created_at: unknown
+}
+
+function rowToFeedback(row: FeedbackRow): MemoryFeedback {
+  return {
+    id: row.id,
+    ownerId: row.owner_id,
+    ...(row.project_id === "" ? {} : { projectId: row.project_id }),
+    recordId: row.record_id,
+    surface: row.surface as MemoryFeedback["surface"],
+    action: row.action as MemoryFeedback["action"],
+    ...(row.query_text === "" ? {} : { query: row.query_text }),
+    ...(row.reason === null ? {} : { reason: row.reason }),
+    ...(row.source_client === null ? {} : { sourceClient: row.source_client }),
+    occurredAt: iso(row.occurred_at) ?? new Date(0).toISOString(),
+    createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
+  }
+}
 
 function iso(value: unknown): string | undefined {
   if (value === null || value === undefined) return undefined
@@ -207,12 +245,20 @@ export class PostgresTextStore implements TextMemoryStore {
   }
 
   async delete(id: string): Promise<void> {
+    await this.client.query(`DELETE FROM ${FEEDBACK_TABLE} WHERE record_id=$1`, [id])
     await this.client.query(`DELETE FROM ${TABLE} WHERE id=$1`, [id])
   }
 
   async deleteScope(scope: MemoryScopeRef): Promise<number> {
     const issues = validateScopeRef(scope)
     if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    await this.client.query(
+      `DELETE FROM ${FEEDBACK_TABLE}
+       WHERE record_id IN (
+         SELECT id FROM ${TABLE} WHERE scope=$1 AND owner_id=$2 AND project_id=$3
+       )`,
+      [scope.scope, scope.ownerId, scope.projectId ?? ""],
+    )
     const result = await this.client.query(
       `DELETE FROM ${TABLE} WHERE scope=$1 AND owner_id=$2 AND project_id=$3`,
       [scope.scope, scope.ownerId, scope.projectId ?? ""],
@@ -328,6 +374,112 @@ export class PostgresTextStore implements TextMemoryStore {
     return { total, byScope, byKind, bySource }
   }
 
+  async addFeedback(
+    entries: readonly MemoryFeedback[],
+  ): Promise<{ accepted: number; duplicates: number }> {
+    for (const [index, entry] of entries.entries()) {
+      const issues = validateMemoryFeedback(entry)
+      if (issues.length > 0) {
+        throw new FeedbackValidationError(issues.map((issue) => `entries[${index}]: ${issue}`))
+      }
+    }
+    let accepted = 0
+    let duplicates = 0
+    for (const entry of entries) {
+      const result = await this.client.query(
+        `INSERT INTO ${FEEDBACK_TABLE} (
+           id, record_id, owner_id, project_id, surface, action, query_text,
+           reason, source_client, occurred_at, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          entry.id,
+          entry.recordId,
+          entry.ownerId,
+          entry.projectId ?? "",
+          entry.surface,
+          entry.action,
+          entry.query ?? "",
+          entry.reason ?? null,
+          entry.sourceClient ?? null,
+          entry.occurredAt,
+          entry.createdAt,
+        ],
+      )
+      if (Number(result.affectedRows ?? result.rowCount ?? 0) > 0) accepted += 1
+      else duplicates += 1
+    }
+    return { accepted, duplicates }
+  }
+
+  async listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]> {
+    const limit = resolveFeedbackLimit(query.limit)
+    const { where, params } = this.feedbackWhere(query)
+    params.push(limit)
+    const result = await this.client.query<FeedbackRow>(
+      `SELECT * FROM ${FEEDBACK_TABLE} WHERE ${where.join(" AND ")}
+       ORDER BY occurred_at DESC, id ASC LIMIT $${params.length}`,
+      params,
+    )
+    return result.rows.map(rowToFeedback)
+  }
+
+  async feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats> {
+    const { where, params } = this.feedbackWhere(query)
+    const result = await this.client.query<{
+      action: string
+      surface: string
+      count: string | number
+    }>(
+      `SELECT action, surface, COUNT(*) AS count FROM ${FEEDBACK_TABLE}
+       WHERE ${where.join(" AND ")} GROUP BY action, surface`,
+      params,
+    )
+    const byAction: Record<string, number> = {}
+    const bySurface: Record<string, number> = {}
+    let total = 0
+    for (const row of result.rows) {
+      const count = Number(row.count)
+      total += count
+      byAction[row.action] = (byAction[row.action] ?? 0) + count
+      bySurface[row.surface] = (bySurface[row.surface] ?? 0) + count
+    }
+    return { total, byAction, bySurface }
+  }
+
+  private feedbackWhere(query: FeedbackQuery | FeedbackStatsQuery): {
+    where: string[]
+    params: unknown[]
+  } {
+    const where = ["owner_id=$1"]
+    const params: unknown[] = [query.ownerId]
+    if (query.projectId !== undefined) {
+      params.push(query.projectId)
+      where.push(`project_id=$${params.length}`)
+    }
+    if ("recordId" in query && query.recordId !== undefined) {
+      params.push(query.recordId)
+      where.push(`record_id=$${params.length}`)
+    }
+    if ("surface" in query && query.surface !== undefined) {
+      params.push(query.surface)
+      where.push(`surface=$${params.length}`)
+    }
+    if ("action" in query && query.action !== undefined) {
+      params.push(query.action)
+      where.push(`action=$${params.length}`)
+    }
+    if (query.since !== undefined) {
+      params.push(query.since)
+      where.push(`occurred_at >= $${params.length}::timestamptz`)
+    }
+    if (query.until !== undefined) {
+      params.push(query.until)
+      where.push(`occurred_at <= $${params.length}::timestamptz`)
+    }
+    return { where, params }
+  }
+
   private async init(): Promise<void> {
     await this.client.query(
       `CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -365,6 +517,29 @@ export class PostgresTextStore implements TextMemoryStore {
     await this.client.query(
       `CREATE INDEX IF NOT EXISTS ${TABLE}_fts_idx
        ON ${TABLE} USING GIN (search_vector)`,
+    )
+    await this.client.query(
+      `CREATE TABLE IF NOT EXISTS ${FEEDBACK_TABLE} (
+        id TEXT PRIMARY KEY,
+        record_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        surface TEXT NOT NULL,
+        action TEXT NOT NULL,
+        query_text TEXT NOT NULL DEFAULT '',
+        reason TEXT,
+        source_client TEXT,
+        occurred_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
+      )`,
+    )
+    await this.client.query(
+      `CREATE INDEX IF NOT EXISTS ${FEEDBACK_TABLE}_owner_idx
+       ON ${FEEDBACK_TABLE} (owner_id, project_id, occurred_at DESC)`,
+    )
+    await this.client.query(
+      `CREATE INDEX IF NOT EXISTS ${FEEDBACK_TABLE}_record_idx
+       ON ${FEEDBACK_TABLE} (record_id)`,
     )
   }
 }

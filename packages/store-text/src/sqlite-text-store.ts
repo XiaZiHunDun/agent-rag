@@ -2,8 +2,15 @@ import { mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
 import {
+  FeedbackValidationError,
+  resolveFeedbackLimit,
   resolveLimit,
   scopeKey,
+  validateMemoryFeedback,
+  type FeedbackQuery,
+  type FeedbackStatsQuery,
+  type MemoryFeedback,
+  type MemoryFeedbackStats,
   type MemoryHit,
   type MemoryQuery,
   type MemoryRecord,
@@ -34,6 +41,36 @@ interface MemoryRow {
   readonly supersedes_json: string | null
   readonly checksum: string | null
   readonly rank?: number
+}
+
+interface FeedbackRow {
+  readonly id: string
+  readonly record_id: string
+  readonly owner_id: string
+  readonly project_id: string
+  readonly surface: string
+  readonly action: string
+  readonly query_text: string
+  readonly reason: string | null
+  readonly source_client: string | null
+  readonly occurred_at: string
+  readonly created_at: string
+}
+
+function rowToFeedback(row: FeedbackRow): MemoryFeedback {
+  return {
+    id: row.id,
+    ownerId: row.owner_id,
+    ...(row.project_id === "" ? {} : { projectId: row.project_id }),
+    recordId: row.record_id,
+    surface: row.surface as MemoryFeedback["surface"],
+    action: row.action as MemoryFeedback["action"],
+    ...(row.query_text === "" ? {} : { query: row.query_text }),
+    ...(row.reason === null ? {} : { reason: row.reason }),
+    ...(row.source_client === null ? {} : { sourceClient: row.source_client }),
+    occurredAt: row.occurred_at,
+    createdAt: row.created_at,
+  }
 }
 
 function toMillis(value: string | undefined): number | null {
@@ -178,6 +215,24 @@ export class SqliteTextStore implements TextMemoryStore {
         body_tokens,
         tokenize = 'unicode61'
       );
+      CREATE TABLE IF NOT EXISTS memory_feedback (
+        id TEXT PRIMARY KEY,
+        record_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        surface TEXT NOT NULL,
+        action TEXT NOT NULL,
+        query_text TEXT NOT NULL DEFAULT '',
+        reason TEXT,
+        source_client TEXT,
+        occurred_at TEXT NOT NULL,
+        occurred_at_ms INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_feedback_owner
+        ON memory_feedback(owner_id, project_id, occurred_at_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_memory_feedback_record
+        ON memory_feedback(record_id);
     `)
     // Additive migration for databases created before candidates existed.
     const columns = this.db.prepare("PRAGMA table_info(memory_records)").all() as {
@@ -302,6 +357,7 @@ export class SqliteTextStore implements TextMemoryStore {
     this.transaction(() => {
       this.statement("DELETE FROM memory_fts WHERE record_id = ?").run(id)
       this.statement("DELETE FROM memory_tags WHERE record_id = ?").run(id)
+      this.statement("DELETE FROM memory_feedback WHERE record_id = ?").run(id)
       this.statement("DELETE FROM memory_records WHERE id = ?").run(id)
     })
   }
@@ -322,6 +378,11 @@ export class SqliteTextStore implements TextMemoryStore {
       this.db
         .prepare(
           "DELETE FROM memory_tags WHERE record_id IN (SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?)",
+        )
+        .run(...params)
+      this.db
+        .prepare(
+          "DELETE FROM memory_feedback WHERE record_id IN (SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?)",
         )
         .run(...params)
       this.db
@@ -436,6 +497,113 @@ export class SqliteTextStore implements TextMemoryStore {
       bySource[client] = (bySource[client] ?? 0) + 1
     }
     return { total: rows.length, byScope, byKind, bySource }
+  }
+
+  async addFeedback(
+    entries: readonly MemoryFeedback[],
+  ): Promise<{ accepted: number; duplicates: number }> {
+    for (const [index, entry] of entries.entries()) {
+      const issues = validateMemoryFeedback(entry)
+      if (issues.length > 0) {
+        throw new FeedbackValidationError(issues.map((issue) => `entries[${index}]: ${issue}`))
+      }
+    }
+    return this.transaction(() => {
+      const insert = this.statement(
+        `INSERT OR IGNORE INTO memory_feedback (
+           id, record_id, owner_id, project_id, surface, action, query_text,
+           reason, source_client, occurred_at, occurred_at_ms, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      let accepted = 0
+      let duplicates = 0
+      for (const entry of entries) {
+        const result = insert.run(
+          entry.id,
+          entry.recordId,
+          entry.ownerId,
+          entry.projectId ?? "",
+          entry.surface,
+          entry.action,
+          entry.query ?? "",
+          entry.reason ?? null,
+          entry.sourceClient ?? null,
+          entry.occurredAt,
+          Date.parse(entry.occurredAt),
+          entry.createdAt,
+        )
+        if (Number(result.changes) > 0) accepted += 1
+        else duplicates += 1
+      }
+      return { accepted, duplicates }
+    })
+  }
+
+  async listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]> {
+    const limit = resolveFeedbackLimit(query.limit)
+    const { where, params } = this.feedbackWhere(query)
+    params.push(limit)
+    const rows = this.statement(
+      `SELECT * FROM memory_feedback WHERE ${where.join(" AND ")}
+       ORDER BY occurred_at_ms DESC, id ASC LIMIT ?`,
+    ).all(...params) as unknown as readonly FeedbackRow[]
+    return rows.map(rowToFeedback)
+  }
+
+  async feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats> {
+    const { where, params } = this.feedbackWhere(query)
+    const rows = this.statement(
+      `SELECT action, surface, COUNT(*) AS count FROM memory_feedback
+       WHERE ${where.join(" AND ")} GROUP BY action, surface`,
+    ).all(...params) as unknown as readonly {
+      action: string
+      surface: string
+      count: number
+    }[]
+    const byAction: Record<string, number> = {}
+    const bySurface: Record<string, number> = {}
+    let total = 0
+    for (const row of rows) {
+      const count = Number(row.count)
+      total += count
+      byAction[row.action] = (byAction[row.action] ?? 0) + count
+      bySurface[row.surface] = (bySurface[row.surface] ?? 0) + count
+    }
+    return { total, byAction, bySurface }
+  }
+
+  /** Shared predicate builder; `params` is mutated by the caller with the limit. */
+  private feedbackWhere(query: FeedbackQuery | FeedbackStatsQuery): {
+    where: string[]
+    params: (string | number)[]
+  } {
+    const where = ["owner_id = ?"]
+    const params: (string | number)[] = [query.ownerId]
+    if (query.projectId !== undefined) {
+      where.push("project_id = ?")
+      params.push(query.projectId)
+    }
+    if ("recordId" in query && query.recordId !== undefined) {
+      where.push("record_id = ?")
+      params.push(query.recordId)
+    }
+    if ("surface" in query && query.surface !== undefined) {
+      where.push("surface = ?")
+      params.push(query.surface)
+    }
+    if ("action" in query && query.action !== undefined) {
+      where.push("action = ?")
+      params.push(query.action)
+    }
+    if (query.since !== undefined) {
+      where.push("occurred_at_ms >= ?")
+      params.push(Date.parse(query.since))
+    }
+    if (query.until !== undefined) {
+      where.push("occurred_at_ms <= ?")
+      params.push(Date.parse(query.until))
+    }
+    return { where, params }
   }
 
   private transaction<T>(operation: () => T): T {

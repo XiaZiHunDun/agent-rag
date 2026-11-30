@@ -1,8 +1,17 @@
 import { randomUUID } from "node:crypto"
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
-import { MemoryValidationError, validateMemoryRecord } from "@agent-rag/core"
+import {
+  FeedbackValidationError,
+  MemoryValidationError,
+  validateMemoryFeedback,
+  validateMemoryRecord,
+} from "@agent-rag/core"
 import type {
+  FeedbackQuery,
+  FeedbackStatsQuery,
+  MemoryFeedback,
+  MemoryFeedbackStats,
   MemoryHit,
   MemoryQuery,
   MemoryRecord,
@@ -19,8 +28,15 @@ import {
 import { InMemoryTextStore } from "./in-memory-text-store.ts"
 
 interface SnapshotFile {
-  readonly version: 1
+  /** 1 = records only (pre-feedback); 2 = records + feedback. */
+  readonly version: 1 | 2
   readonly records: readonly MemoryRecord[]
+  readonly feedback?: readonly MemoryFeedback[]
+}
+
+interface LoadedSnapshot {
+  readonly records: readonly MemoryRecord[]
+  readonly feedback: readonly MemoryFeedback[]
 }
 
 /** Cross-process lock tuning for {@link JsonTextStore}. */
@@ -34,17 +50,17 @@ function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException).code
 }
 
-async function readSnapshotFile(filePath: string): Promise<readonly MemoryRecord[]> {
+async function readSnapshotFile(filePath: string): Promise<LoadedSnapshot> {
   let raw: string
   try {
     raw = await readFile(filePath, "utf8")
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return []
+    if (errorCode(error) === "ENOENT") return { records: [], feedback: [] }
     throw error
   }
 
   const parsed = JSON.parse(raw) as Partial<SnapshotFile>
-  if (parsed.version !== 1) {
+  if (parsed.version !== 1 && parsed.version !== 2) {
     throw new Error(`unsupported memory snapshot version: ${String(parsed.version)}`)
   }
   if (!Array.isArray(parsed.records)) {
@@ -56,7 +72,18 @@ async function readSnapshotFile(filePath: string): Promise<readonly MemoryRecord
       throw new MemoryValidationError(issues.map((issue) => `records[${index}]: ${issue}`))
     }
   }
-  return parsed.records
+
+  const feedback = parsed.feedback ?? []
+  if (!Array.isArray(feedback)) {
+    throw new Error("memory snapshot feedback must be an array")
+  }
+  for (const [index, item] of feedback.entries()) {
+    const issues = validateMemoryFeedback(item)
+    if (issues.length > 0) {
+      throw new FeedbackValidationError(issues.map((issue) => `feedback[${index}]: ${issue}`))
+    }
+  }
+  return { records: parsed.records, feedback }
 }
 
 /**
@@ -89,9 +116,10 @@ export class JsonTextStore implements TextMemoryStore {
   }
 
   static async open(filePath: string, options: JsonTextStoreOptions = {}): Promise<JsonTextStore> {
-    const records = await readSnapshotFile(filePath)
+    const snapshot = await readSnapshotFile(filePath)
     const inner = new InMemoryTextStore()
-    await inner.upsertMany(records)
+    await inner.upsertMany(snapshot.records)
+    await inner.loadFeedback(snapshot.feedback)
     const store = new JsonTextStore(filePath, inner, options)
     store.signature = await fileSignature(filePath)
     return store
@@ -152,6 +180,27 @@ export class JsonTextStore implements TextMemoryStore {
     return this.inner.stats()
   }
 
+  async addFeedback(
+    entries: readonly MemoryFeedback[],
+  ): Promise<{ accepted: number; duplicates: number }> {
+    return this.withLock(async () => {
+      await this.reloadFromDisk()
+      const result = await this.inner.addFeedback(entries)
+      if (result.accepted > 0) await this.commit()
+      return result
+    })
+  }
+
+  async listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]> {
+    await this.ensureFresh()
+    return this.inner.listFeedback(query)
+  }
+
+  async feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats> {
+    await this.ensureFresh()
+    return this.inner.feedbackStats(query)
+  }
+
   /** Reload when another process replaced the snapshot since the last read. */
   private async ensureFresh(): Promise<void> {
     if ((await fileSignature(this.filePath)) === this.signature) return
@@ -159,9 +208,10 @@ export class JsonTextStore implements TextMemoryStore {
   }
 
   private async reloadFromDisk(): Promise<void> {
-    const records = await readSnapshotFile(this.filePath)
+    const snapshot = await readSnapshotFile(this.filePath)
     const inner = new InMemoryTextStore()
-    await inner.upsertMany(records)
+    await inner.upsertMany(snapshot.records)
+    await inner.loadFeedback(snapshot.feedback)
     this.inner = inner
     this.signature = await fileSignature(this.filePath)
   }
@@ -171,7 +221,11 @@ export class JsonTextStore implements TextMemoryStore {
   }
 
   private async commit(): Promise<void> {
-    const snapshot: SnapshotFile = { version: 1, records: this.inner.snapshot() }
+    const snapshot: SnapshotFile = {
+      version: 2,
+      records: this.inner.snapshot(),
+      feedback: this.inner.feedbackSnapshot(),
+    }
     await mkdir(dirname(this.filePath), { recursive: true })
     const tempPath = `${this.filePath}.${randomUUID()}.tmp`
     try {
