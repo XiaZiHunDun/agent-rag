@@ -149,11 +149,15 @@ export options:
   --until <time>          Only records with createdAt <= time; a pure
                           YYYY-M-D covers the whole local day (next local
                           00:00 minus 1ms, DST-safe)
-                          The ISO form YYYY-M-D[T|t| ]HH:MM[:SS[.mmm]]
-                          accepts an optional Z or ±HH:MM offset. A value
-                          with an offset uses it; a value without one is read
-                          in --timezone (default: process local zone). Month,
-                          day, hour, minute and second accept 1-2 digits.
+                          The ISO form YYYY-M-D[T|t| ]HH:MM[:SS[.f+]]
+                          accepts an optional Z/z or ±HH:MM/±HHMM offset.
+                          Fractional seconds use 1+ digits, truncated/padded
+                          to milliseconds (.5 = 500ms, .1234 = 123ms), and
+                          24:00:00 (zero minutes/seconds/milliseconds) means
+                          the next day's 00:00. A value with an offset uses
+                          it; a value without one is read in --timezone
+                          (default: process local zone). Month, day, hour,
+                          minute and second accept 1-2 digits.
                           Invalid dates, times and offsets are rejected with
                           a clear reason. Other Date-parsable values keep
                           their previous behavior. --since/--until are
@@ -381,7 +385,7 @@ interface WallClockParts extends DateParts {
 const DATE_PREFIX_PATTERN = /^(\d{4})-(\d{1,2})-(\d{1,2})(?=[Tt ]|$)/
 const ISO_DATE_TIME_PATTERN =
   /^(\d{4})-(\d{1,2})-(\d{1,2})[Tt ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?(.*)$/
-const ISO_OFFSET_PATTERN = /^([+-])(\d{2}):(\d{2})$/
+const ISO_OFFSET_PATTERN = /^([+-])(\d{2}):?(\d{2})$/
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -570,10 +574,17 @@ function zonedDateBoundary(
   )
 }
 
+/** Truncate/pad 1+ fractional-second digits to milliseconds, like Date.parse. */
+function fractionToMilliseconds(fraction: string): number {
+  return Number(fraction.slice(0, 3).padEnd(3, "0"))
+}
+
 /**
- * Parse the ISO-style `YYYY-M-D[T|t| ]HH:MM[:SS[.mmm]][Z|±HH:MM]` form.
- * An explicit offset wins; without one the value is interpreted in `timeZone`
- * or, when omitted, in the process's local time zone.
+ * Parse the ISO-style `YYYY-M-D[T|t| ]HH:MM[:SS[.f+]][Z|z|±HH:MM|±HHMM]` form.
+ * Fractional seconds accept 1+ digits and are truncated/padded to milliseconds;
+ * `24:00:00` (zero minutes, seconds and milliseconds) rolls over to the next
+ * day. An explicit offset wins; without one the value is interpreted in
+ * `timeZone` or, when omitted, in the process's local time zone.
  */
 function parseIsoTimestamp(
   name: "--since" | "--until",
@@ -589,18 +600,21 @@ function parseIsoTimestamp(
   const minute = Number(match[5])
   const second = Number(match[6] ?? "0")
   const fraction = match[7]
-  if (hour > 23 || minute > 59 || second > 59) {
+  const millisecond = fraction === undefined ? 0 : fractionToMilliseconds(fraction)
+  if (minute > 59 || second > 59) {
     throw new Error(`invalid ${name}: ${value} (not a valid time)`)
   }
-  if (fraction !== undefined && fraction.length !== 3) {
+  const nextDay = hour === 24
+  if (hour > 24 || (nextDay && (minute !== 0 || second !== 0 || millisecond !== 0))) {
     throw new Error(`invalid ${name}: ${value} (not a valid time)`)
   }
   const wall: WallClockParts = {
     ...date,
-    hour,
+    day: nextDay ? date.day + 1 : date.day,
+    hour: nextDay ? 0 : hour,
     minute,
     second,
-    millisecond: fraction === undefined ? 0 : Number(fraction),
+    millisecond,
   }
   const offsetText = match[8] ?? ""
   if (offsetText === "") {
@@ -610,7 +624,7 @@ function parseIsoTimestamp(
   }
 
   let offsetMs: number
-  if (offsetText === "Z") {
+  if (offsetText === "Z" || offsetText === "z") {
     offsetMs = 0
   } else {
     const offset = ISO_OFFSET_PATTERN.exec(offsetText)
