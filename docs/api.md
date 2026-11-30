@@ -462,6 +462,10 @@ agent-rag stats --by-kind --by-source
 文件以换行结尾。默认导出 store 中的**全部**记录，不区分 user / project 作用域，
 也不过滤 `secret` 或已过期记录。
 
+导出文件含 secret，权限 0600：文件内容保留 `secret` 记录（备份需要，不做脱敏），
+因此写入后权限固定为 `0600`（仅属主可读写）；新建文件与 `--force` 覆盖已有文件
+都会收紧到 `0600`。
+
 可选过滤条件，可任意组合，全部按 AND 生效：
 
 - `--scope user|project`：只导出指定作用域；其他值报错。
@@ -514,7 +518,8 @@ agent-rag export --out ~/agent-rag-q1.jsonl \
   --since 2026-1-1 --until 2026-3-31 --timezone Asia/Shanghai
 ```
 
-目标文件已存在时默认拒绝覆盖并以非 0 退出；确认覆盖需加 `--force`。
+目标文件已存在时默认拒绝覆盖并以非 0 退出；确认覆盖需加 `--force`。覆盖已有文件后
+权限同样收紧为 `0600`。
 
 ```bash
 agent-rag export --out ~/agent-rag-backup.jsonl --force

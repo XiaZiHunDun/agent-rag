@@ -1,5 +1,13 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -19,6 +27,28 @@ function runCliInTz(timeZone: string, ...args: readonly string[]) {
     // Pin the timezone so pure-date local-day semantics are deterministic.
     env: { ...process.env, TZ: timeZone },
   })
+}
+
+/** Run the CLI with an explicit umask, independent of the test process's own. */
+function runCliWithUmask(umask: string, ...args: readonly string[]) {
+  return spawnSync(
+    "/bin/sh",
+    [
+      "-c",
+      'umask "$1"; shift; exec "$@"',
+      "sh",
+      umask,
+      process.execPath,
+      "--experimental-strip-types",
+      cliPath,
+      ...args,
+    ],
+    { encoding: "utf8", env: { ...process.env, TZ: "Asia/Shanghai" } },
+  )
+}
+
+function fileMode(path: string): number {
+  return statSync(path).mode & 0o777
 }
 
 function remember(dataDir: string, args: readonly string[]): MemoryRecord {
@@ -978,3 +1008,52 @@ test("export refuses to overwrite unless --force is passed", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("export creates the JSONL with mode 0600 under umask 022", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-mode-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { user } = seed(dataDir)
+    const out = join(dir, "memory.jsonl")
+
+    const result = runCliWithUmask("022", "export", "--data-dir", dataDir, "--out", out)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(fileMode(out), 0o600)
+
+    // Tight permissions must not change the backup contents: secret is kept.
+    assert.equal(
+      readJsonl(out).find((record) => record.id === user.id)?.sensitivity,
+      "secret",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export --force overwrites an existing wider-mode file and tightens it to 0600", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-force-mode-"))
+  try {
+    const dataDir = join(dir, "data")
+    seed(dataDir)
+    const out = join(dir, "memory.jsonl")
+    writeFileSync(out, "stale\n", "utf8")
+    chmodSync(out, 0o644)
+    assert.equal(fileMode(out), 0o644, "precondition: existing file is group/world readable")
+
+    const result = runCliWithUmask(
+      "022",
+      "export",
+      "--data-dir",
+      dataDir,
+      "--out",
+      out,
+      "--force",
+    )
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(fileMode(out), 0o600)
+    assert.equal(readJsonl(out).length, 2, "--force must replace the stale content")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
