@@ -1,6 +1,7 @@
 import type {
   MemoryHit,
   MemoryRecord,
+  MemoryStatsOptions,
   MemoryStoreStats,
   ProjectIdentity,
   ProjectLocator,
@@ -138,8 +139,15 @@ export class AgentRagHttpClient {
     return result.projects
   }
 
-  async stats(): Promise<MemoryStoreStats> {
-    return this.call<MemoryStoreStats>("GET", "/v1/stats")
+  async stats(options: MemoryStatsOptions = {}): Promise<MemoryStoreStats> {
+    const params = new URLSearchParams()
+    if (options.byKind === true) params.set("byKind", "1")
+    if (options.bySource === true) params.set("bySource", "1")
+    const query = params.toString()
+    return this.call<MemoryStoreStats>(
+      "GET",
+      query === "" ? "/v1/stats" : `/v1/stats?${query}`,
+    )
   }
 
   async forget(request: AgentRagHttpForgetRequest = {}): Promise<number> {

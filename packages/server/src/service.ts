@@ -21,6 +21,7 @@ import {
   type MemoryKind,
   type MemoryRecord,
   type MemoryScopeRef,
+  type MemoryStatsOptions,
   type MemoryStoreStats,
   type ProjectIdentity,
   type ProjectLocator,
@@ -352,8 +353,8 @@ export class AgentRagService {
     return this.registry.list()
   }
 
-  async stats(): Promise<MemoryStoreStats> {
-    return this.client.stats()
+  async stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats> {
+    return this.client.stats(options)
   }
 
   async get(id: string): Promise<MemoryRecord | null> {

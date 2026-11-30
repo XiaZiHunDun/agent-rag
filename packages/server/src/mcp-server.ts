@@ -7,6 +7,7 @@ import {
   type MemoryFacts,
   type MemoryHit,
   type MemoryRecord,
+  type MemoryStatsOptions,
   type MemoryStoreStats,
   type ProjectIdentity,
   type ProjectLocator,
@@ -36,7 +37,7 @@ export interface McpMemoryBackend {
   reportTask(request: OwnerScoped<TaskReportInput>): Promise<ReportResult>
   reportSession(request: OwnerScoped<SessionReportInput>): Promise<ReportResult>
   resolveProject(locator: ProjectLocator): Promise<ProjectIdentity>
-  stats(): Promise<MemoryStoreStats>
+  stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats>
 }
 
 export interface McpServerOptions {
@@ -404,7 +405,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       },
     },
     async (args) => {
-      const stats = await service.stats()
+      const stats = await service.stats(args)
       return textResult({
         total: stats.total,
         byScope: stats.byScope,

@@ -280,6 +280,10 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 参数名。CLI `stats` 与 MCP `memory_stats` 同样默认只输出 `total` 与 `byScope`，
 需要时再分别展开。
 
+SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `true`
+时附加 `?byKind=1` / `?bySource=1`；本地 `AgentRagService.stats(options)` 接受
+同一选项并透传，MCP `memory_stats` 也把布尔参数下传给当前后端。
+
 ### 状态码
 
 | 状态码 | 含义 |

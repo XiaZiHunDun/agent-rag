@@ -100,8 +100,32 @@ test("mcp --remote writes through the shared HTTP service", async () => {
       assert.ok(textOf(context).includes("远程共享"))
 
       const stats = await client.callTool({ name: "memory_stats", arguments: {} })
-      const parsed = JSON.parse(textOf(stats)) as { total: number }
+      const parsed = JSON.parse(textOf(stats)) as {
+        total: number
+        byKind?: unknown
+        bySource?: unknown
+      }
       assert.ok(parsed.total >= 1)
+      assert.equal("byKind" in parsed, false)
+      assert.equal("bySource" in parsed, false)
+
+      // The remote HTTP client must forward the flags as query parameters;
+      // otherwise the shared service would only return total/byScope and these
+      // breakdowns would come back empty.
+      const detailedStats = await client.callTool({
+        name: "memory_stats",
+        arguments: { byKind: true, bySource: true },
+      })
+      const detailed = JSON.parse(textOf(detailedStats)) as {
+        byKind?: Record<string, number>
+        bySource?: Record<string, number>
+      }
+      assert.ok(detailed.byKind)
+      assert.ok(Object.keys(detailed.byKind).length > 0)
+      assert.ok(detailed.bySource)
+      assert.ok(Object.keys(detailed.bySource).length > 0)
+      assert.equal(detailed.byKind?.convention, 1)
+      assert.equal(detailed.bySource?.["remote-mcp"], 1)
     } finally {
       await client.close()
       await server.close()
