@@ -86,6 +86,7 @@ HTTP `GET /v1/stats` 同样默认只返回 `total` 与 `byScope`；查询串传
 ```bash
 node packages/server/src/cli.ts serve --owner user_me --port 8787
 # 跨机部署时加 --token <token>，请求需携带 Authorization: Bearer <token>
+# /health 仍公开返回 200，但配置 token 后只有正确 token 才返回 total
 ```
 
 ```bash
@@ -194,7 +195,7 @@ dsh-wfxm（/home/u/agent-rag）┘
 
 ## 隐私与安全
 
-- 默认只监听 `127.0.0.1`；跨机访问必须配置 token。
+- 默认只监听 `127.0.0.1`；跨机访问必须配置 token。配置后 `/health` 仍公开返回 200，但只有正确 token 才返回记忆总数 `total`；token 使用 `crypto.timingSafeEqual` 常量时间比较。
 - `sensitivity=secret` 的记忆默认不召回、不注入。
 - 不做遥测，不向第三方发送数据；仓库本身不包含任何用户数据。
 - 支持按作用域 `forget` 整段删除。

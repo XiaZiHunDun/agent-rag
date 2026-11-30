@@ -6,17 +6,27 @@
 Authorization: Bearer <token>
 ```
 
+`/health` 始终公开并返回 200。配置 `--token` 后，只有携带正确 token 的请求才返回 `total`；未带或 token 错误时只返回 `{ "ok": true, "name": "...", "version": "..." }`。未配置 token 时照旧返回 `total`。token 比较使用 `crypto.timingSafeEqual`（先比长度）。
+
 响应均为 JSON；错误格式为 `{ "error": "message" }`。请求体上限 1 MB。
 
 ## HTTP
 
 ### GET /health
 
-无需鉴权。
+无需鉴权，始终返回 200。未配置 `--token` 时返回 `total`；配置后只有鉴权通过才返回 `total`，否则只返回 `ok`、`name`、`version`。
 
 ```json
 { "ok": true, "name": "agent-rag", "version": "0.1.0", "total": 42 }
 ```
+
+配置了 token 但未带 token 或 token 错误时：
+
+```json
+{ "ok": true, "name": "agent-rag", "version": "0.1.0" }
+```
+
+SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自行判断是否存在。
 
 ### POST /v1/projects/resolve
 
@@ -290,7 +300,7 @@ SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `
 | --- | --- |
 | 200 | 成功 |
 | 400 | 参数或记录校验失败 |
-| 401 | 未带 token 或 token 错误 |
+| 401 | 未带 token 或 token 错误（`/health` 除外，始终返回 200） |
 | 404 | 路径不存在 |
 | 405 | 方法不支持 |
 | 413 | 请求体过大 |
@@ -730,8 +740,8 @@ CLI 进程的退出码约定如下：
    checksum 比对，checksum 相同会跳过，不同则视为冲突并默认整批不写入（确认
    覆盖加 `--force`），非法行同样让整批回滚；`forget` / `purge` 先用 `--dry-run`
    预览，再加 `--yes`。
-5. **HTTP 侧看状态码**：`400` 参数/记录校验失败、`401` token 缺失或错误、`404`
-   路径不存在、`405` 方法不支持、`413` 请求体超过 1 MB、`500` 内部错误（详情只写
+5. **HTTP 侧看状态码**：`400` 参数/记录校验失败、`401` token 缺失或错误（`/health`
+   始终 200，仅隐藏 `total`）、`404` 路径不存在、`405` 方法不支持、`413` 请求体超过 1 MB、`500` 内部错误（详情只写
    服务端日志）。HTTP 响应体形如 `{ "error": "message" }`。
 6. **MCP 侧不要污染 stdout**：MCP 模式下 stdout 只跑协议，日志和错误都走 stderr；
    自定义调试输出请用 `console.error`，否则会出现“无响应/协议错乱”。

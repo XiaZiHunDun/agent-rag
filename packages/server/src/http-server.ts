@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import {
   MemoryValidationError,
@@ -19,7 +20,10 @@ type TaskTests = NonNullable<TaskReportInput["tests"]>
 
 export interface HttpServerOptions {
   readonly service: AgentRagService
-  /** When set, every non-health request must send `Authorization: Bearer <token>`. */
+  /**
+   * When set, every non-health request must send `Authorization: Bearer <token>`.
+   * `/health` stays public but only includes `total` for an authenticated caller.
+   */
   readonly token?: string
   readonly maxBodyBytes?: number
   readonly name?: string
@@ -43,6 +47,14 @@ function sendJson(response: ServerResponse, status: number, payload: unknown): v
     "content-length": Buffer.byteLength(body),
   })
   response.end(body)
+}
+
+function hasValidBearer(header: string | undefined, token: string): boolean {
+  if (header === undefined) return false
+  const expected = Buffer.from(`Bearer ${token}`)
+  const actual = Buffer.from(header)
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(actual, expected)
 }
 
 async function readJson(request: IncomingMessage, maxBytes: number): Promise<unknown> {
@@ -166,14 +178,20 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
       try {
         const url = new URL(request.url ?? "/", "http://localhost")
         const path = url.pathname
+        const authorized =
+          token === undefined || hasValidBearer(request.headers.authorization, token)
 
         if (request.method === "GET" && path === "/health") {
+          if (!authorized) {
+            sendJson(response, 200, { ok: true, name, version })
+            return
+          }
           const stats = await service.stats()
           sendJson(response, 200, { ok: true, name, version, total: stats.total })
           return
         }
 
-        if (token !== undefined && request.headers.authorization !== `Bearer ${token}`) {
+        if (!authorized) {
           sendJson(response, 401, { error: "unauthorized" })
           return
         }

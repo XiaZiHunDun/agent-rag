@@ -124,21 +124,60 @@ test("two assistants share user and project memory through one server", async ()
   }
 })
 
-test("health stays public while other endpoints require the token", async () => {
+test("health stays public but only exposes total to a valid token", async () => {
+  const open = await startServer()
+  try {
+    const response = await fetch(`${open.baseUrl}/health`)
+    assert.equal(response.status, 200)
+    const body = (await response.json()) as Record<string, unknown>
+    assert.equal(typeof body.total, "number")
+  } finally {
+    await open.close()
+  }
+
   const app = await startServer("secret-token")
   try {
-    const health = await fetch(`${app.baseUrl}/health`)
-    assert.equal(health.status, 200)
+    const unauthenticated = await fetch(`${app.baseUrl}/health`)
+    assert.equal(unauthenticated.status, 200)
+    assert.deepEqual(await unauthenticated.json(), {
+      ok: true,
+      name: "agent-rag",
+      version: "0.1.0",
+    })
 
-    const unauthorized = await fetch(`${app.baseUrl}/v1/stats`)
-    assert.equal(unauthorized.status, 401)
+    for (const token of ["wrong-token", "secret-tokeX"]) {
+      const wrong = await fetch(`${app.baseUrl}/health`, {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      assert.equal(wrong.status, 200)
+      assert.deepEqual(await wrong.json(), {
+        ok: true,
+        name: "agent-rag",
+        version: "0.1.0",
+      })
 
-    const authorized = await fetch(`${app.baseUrl}/v1/stats`, {
+      const stats = await fetch(`${app.baseUrl}/v1/stats`, {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      assert.equal(stats.status, 401)
+    }
+
+    const authorized = await fetch(`${app.baseUrl}/health`, {
       headers: { authorization: "Bearer secret-token" },
     })
     assert.equal(authorized.status, 200)
-    const body = (await authorized.json()) as { total: number }
-    assert.equal(typeof body.total, "number")
+    const authorizedBody = (await authorized.json()) as Record<string, unknown>
+    assert.equal(typeof authorizedBody.total, "number")
+
+    const stats = await fetch(`${app.baseUrl}/v1/stats`)
+    assert.equal(stats.status, 401)
+
+    const authorizedStats = await fetch(`${app.baseUrl}/v1/stats`, {
+      headers: { authorization: "Bearer secret-token" },
+    })
+    assert.equal(authorizedStats.status, 200)
+    const statsBody = (await authorizedStats.json()) as { total: number }
+    assert.equal(typeof statsBody.total, "number")
   } finally {
     await app.close()
   }
