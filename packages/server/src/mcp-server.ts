@@ -269,7 +269,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               ]),
               title: z.string(),
               text: z.string(),
-              tags: z.array(z.string()).optional(),
+              tags: z
+                .array(z.string())
+                .optional()
+                .describe(
+                  "Tags use the same rule as memory_remember: trimmed, deduplicated by first occurrence, and empty values rejected.",
+                ),
             }),
           )
           .optional(),
@@ -328,7 +333,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               title: z.string(),
               text: z.string(),
               kind: z.string().optional(),
-              tags: z.array(z.string()).optional(),
+              tags: z
+                .array(z.string())
+                .optional()
+                .describe(
+                  "Tags use the same rule as memory_remember: trimmed, deduplicated by first occurrence, and empty values rejected.",
+                ),
             }),
           )
           .optional(),

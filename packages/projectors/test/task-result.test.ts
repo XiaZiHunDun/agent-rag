@@ -95,6 +95,58 @@ test("rejects a project id outside the projection scope", () => {
   )
 })
 
+test("trims and deduplicates item tags by first occurrence", () => {
+  const records = new TaskResultProjector().project(
+    event({
+      payload: {
+        taskId: "task-1",
+        projectId: "proj-1",
+        goal: "x",
+        summary: "y",
+        status: "completed",
+        items: [
+          {
+            kind: "convention",
+            title: "发布分支",
+            text: "固定使用 release 分支。",
+            tags: [" release ", "release", "task"],
+          },
+        ],
+      },
+    }),
+    context,
+  )
+  const convention = records.find((record) => record.kind === "convention")
+  assert.deepEqual(convention?.tags, ["task", "release"])
+})
+
+test("rejects an empty item tag instead of storing it", () => {
+  assert.throws(
+    () =>
+      new TaskResultProjector().project(
+        event({
+          payload: {
+            taskId: "task-1",
+            projectId: "proj-1",
+            goal: "x",
+            summary: "y",
+            status: "completed",
+            items: [
+              {
+                kind: "convention",
+                title: "发布分支",
+                text: "固定使用 release 分支。",
+                tags: ["   "],
+              },
+            ],
+          },
+        }),
+        context,
+      ),
+    /tags must contain non-empty strings \(index 1 is empty after trimming\)/,
+  )
+})
+
 test("rejects a user-scope context", () => {
   assert.throws(
     () =>
