@@ -181,7 +181,10 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
         if (request.method === "GET" && path === "/v1/stats") {
           const byKind = queryBoolean(url.searchParams, "byKind")
           const bySource = queryBoolean(url.searchParams, "bySource")
-          const stats = await service.stats()
+          const stats = await service.stats({
+            byKind: byKind === true,
+            bySource: bySource === true,
+          })
           sendJson(response, 200, {
             total: stats.total,
             byScope: stats.byScope,

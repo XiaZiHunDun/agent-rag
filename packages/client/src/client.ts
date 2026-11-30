@@ -5,6 +5,7 @@ import {
   type MemoryQuery,
   type MemoryRecord,
   type MemoryScopeRef,
+  type MemoryStatsOptions,
   type MemoryStoreStats,
   type ProjectionCheckpointStore,
   type ProjectionContext,
@@ -96,7 +97,16 @@ export class AgentRagClient {
     return this.store.deleteScope(scope)
   }
 
-  async stats(): Promise<MemoryStoreStats> {
-    return this.store.stats()
+  async stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats> {
+    const stats = await this.store.stats()
+    // Keep the legacy no-argument call returning every breakdown the store
+    // provides; callers that pass options explicitly select what they need.
+    if (options === undefined) return stats
+    return {
+      total: stats.total,
+      byScope: stats.byScope,
+      ...(options.byKind === true ? { byKind: stats.byKind ?? {} } : {}),
+      ...(options.bySource === true ? { bySource: stats.bySource ?? {} } : {}),
+    }
   }
 }

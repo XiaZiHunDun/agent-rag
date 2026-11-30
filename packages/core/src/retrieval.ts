@@ -27,6 +27,14 @@ export interface MemoryHit {
   readonly matchedTerms: readonly string[]
 }
 
+/** Optional breakdowns to include in a stats response. */
+export interface MemoryStatsOptions {
+  /** Include per-kind counts; only `true` requests the breakdown. */
+  readonly byKind?: boolean
+  /** Include per-source.client counts; only `true` requests the breakdown. */
+  readonly bySource?: boolean
+}
+
 export interface MemoryStoreStats {
   readonly total: number
   readonly byScope: Readonly<Record<string, number>>
