@@ -15,7 +15,7 @@ import type {
   MemoryStoreStats,
   TextMemoryStore,
 } from "@agent-rag/core"
-import { TextIndex } from "./text-index.ts"
+import { TextIndex, factValuesText } from "./text-index.ts"
 
 /**
  * In-memory text store: canonical text + structured facts, BM25 retrieval,
@@ -139,6 +139,7 @@ export class InMemoryTextStore implements TextMemoryStore {
     this.index.add(record.id, {
       title: record.title,
       text: record.text,
+      facts: factValuesText(record.facts),
       ...(record.tags === undefined ? {} : { tags: record.tags }),
     })
   }
