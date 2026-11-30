@@ -212,6 +212,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
   - **回滚代价**：切换后新的写入只落在 `memory.sqlite`，`memory.json` 停在切换前快照。回切 `--store json` 只恢复切换前的数据，切换后的写入会丢失；需要保留时先 `export --out` 从 SQLite 导出，或在回切前把 SQLite 记录导入 JSON 目标。
 - **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。查询词按 OR 组合（与内存 BM25 一致），`tags` 条件下推到 SQL 后再 `LIMIT`，避免过滤前截断导致漏召回。
 - **后续**：SQLite 迁移与备份演练、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
+- **`projects.json` 暂不并入 SQLite**（2026-11-30 评估）：它只有项目身份/别名，数据量小、与记忆 scope 解耦，且 SQLite 与 JSON 两种 store 共用同一份注册表；并入 SQLite 需要新增表与双向迁移，却没有召回或维护收益。需要时再单独做迁移工具，不影响当前契约。
 
 `TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats/addFeedback/listFeedback/feedbackStats）
 是存储可替换的边界。`listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
