@@ -111,18 +111,24 @@ agent-rag forget --owner user_me --project . --yes
 agent-rag export --out ~/agent-rag-backup.jsonl
 agent-rag export --out ~/agent-rag-backup.jsonl \
   --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
+agent-rag export --out ~/agent-rag-backup.jsonl \
+  --since 2026-1-1 --until 2026-12-31 --timezone Asia/Shanghai
 agent-rag import --in ~/agent-rag-backup.jsonl
 ```
 
 `export` 默认导出全部记录；`--scope user|project`、`--source <client>`、
 `--since <time>`、`--until <time>` 可组合过滤（AND）。时间比较记录的 `createdAt`，
-闭区间；纯日期 `YYYY-MM-DD` 按**本机时区**解释：`--since` 取当天
-`00:00:00.000`，`--until` 取当天 `23:59:59.999`（含全天）。任何以 `YYYY-MM-DD`
-开头且后接 `T`、空格或字符串结束的值，都会先校验年月日（含闰年）；非法日期
-（如 `2026-02-30`、`2026-02-29T12:00:00+08:00`）报
+闭区间；纯日期 `YYYY-M-D`（月、日各 1-2 位，如 `2026-2-3`）按 `--timezone <IANA>`
+指定的时区解释，默认使用**进程本地时区**：`--since` 取当天 `00:00:00.000`，
+`--until` 取当天 `23:59:59.999`（含全天）。显式 `--timezone` 用 Intl 计算，
+同一参数在不同机器上结果一致。任何以 `YYYY-M-D` 开头且后接 `T`、`t`、空格或
+字符串结束的值，都会先校验年月日（含闰年）；非法日期（如 `2026-02-30`、
+`2026-2-30t00:00:00Z`、`2026-02-29T12:00:00+08:00`）报
 `invalid --since` / `invalid --until`（`not a valid calendar date`），以 1 退出且
-不写输出文件。其他可被 `Date` 解析的格式保持原行为；`--since` 晚于 `--until`
-也会报错。过滤后没有匹配记录时仍会写出空 JSONL 并以 0 退出，输出保持
+不写输出文件；非法时区报 `invalid --timezone`。其他可被 `Date` 解析的格式保持
+原行为；`--since` 晚于 `--until` 也会报错。`--since`、`--until`、`--timezone`
+只属于 `export`，`stats`、`recall` 等其他命令传入会报 `Unknown option` 并以 1
+退出。过滤后没有匹配记录时仍会写出空 JSONL 并以 0 退出，输出保持
 `{ "exported": N, "out": "..." }`；目标文件已存在时仍需 `--force` 覆盖。
 
 数据默认保存在 `~/.agent-rag/`（`AGENT_RAG_HOME` 可覆盖）：

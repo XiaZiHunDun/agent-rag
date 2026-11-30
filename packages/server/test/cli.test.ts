@@ -38,6 +38,26 @@ test("unknown command exits non-zero", () => {
   assert.match(result.stderr, /unknown command/)
 })
 
+test("stats rejects export-only time options as unknown", () => {
+  for (const [flag, value] of [
+    ["--since", "2026-01-01"],
+    ["--until", "2026-01-01"],
+    ["--timezone", "UTC"],
+  ] as const) {
+    const result = runCli("stats", flag, value)
+    assert.equal(result.status, 1, `${flag} must exit 1`)
+    assert.match(result.stderr, /Unknown option/)
+    assert.match(result.stderr, new RegExp(flag))
+  }
+})
+
+test("recall rejects export-only time options as unknown", () => {
+  const result = runCli("recall", "--since", "2026-01-01")
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Unknown option/)
+  assert.match(result.stderr, /--since/)
+})
+
 test("stats includes byKind only when --by-kind is passed", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-stats-"))
   try {

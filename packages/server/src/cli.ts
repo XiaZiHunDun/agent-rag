@@ -50,6 +50,7 @@ interface CliValues {
   readonly "by-source"?: boolean
   readonly since?: string
   readonly until?: string
+  readonly timezone?: string
   readonly out?: string
   readonly in?: string
   readonly id?: string
@@ -144,16 +145,18 @@ export options:
   --scope user|project    Only export records in that scope
   --source <client>       Only export records whose source.client matches
   --since <time>          Only records with createdAt >= time; a pure
-                          YYYY-MM-DD means local 00:00:00.000 that day
+                          YYYY-M-D means 00:00:00.000 that day
   --until <time>          Only records with createdAt <= time; a pure
-                          YYYY-MM-DD means local 23:59:59.999 (whole day)
-                          A value starting with YYYY-MM-DD followed by T, a
+                          YYYY-M-D means 23:59:59.999 (whole day)
+                          A value starting with YYYY-M-D followed by T, t, a
                           space or the end is validated as a calendar date
                           first (including leap years); an invalid date is
                           rejected. Values with a time or timezone are then
                           parsed by Date. --since/--until are inclusive and
                           combine with the other filters using AND; no match
                           still writes an empty JSONL and exits 0
+  --timezone <IANA>       IANA time zone for pure-date boundaries
+                          (default: the process local time zone)
   --force                 Overwrite the destination if it already exists
 
 import options:
@@ -357,7 +360,7 @@ function parseExportSource(raw: string | undefined): string | undefined {
   return source
 }
 
-const DATE_PREFIX_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?=[T ]|$)/
+const DATE_PREFIX_PATTERN = /^(\d{4})-(\d{1,2})-(\d{1,2})(?=[Tt ]|$)/
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -368,9 +371,9 @@ function daysInMonth(year: number, month: number): number {
 }
 
 /**
- * Validate the leading `YYYY-MM-DD` of a value followed by `T`, a space or the
- * end of the string. Returns undefined for other formats so callers keep the
- * original Date.parse behavior.
+ * Validate the leading `YYYY-M-D` of a value followed by `T`, `t`, a space or
+ * the end of the string. Returns undefined for other formats so callers keep
+ * the original Date.parse behavior.
  */
 function parseDatePrefix(
   name: "--since" | "--until",
@@ -403,10 +406,85 @@ function localDateBoundary(
   return value.getTime()
 }
 
+/** Validate --timezone early so a bad zone never writes an export file. */
+function parseExportTimeZone(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const value = raw.trim()
+  if (!value) {
+    throw new Error(`invalid --timezone: ${raw} (expected an IANA time zone)`)
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value })
+  } catch {
+    throw new Error(`invalid --timezone: ${raw} (expected an IANA time zone)`)
+  }
+  return value
+}
+
+/** Offset of `timeZone` at `timestamp`, in milliseconds east of UTC. */
+function timeZoneOffsetMs(timestamp: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    calendar: "gregory",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(timestamp))
+  const part = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((item) => item.type === type)?.value)
+  const wholeSecond = Math.floor(timestamp / 1000) * 1000
+  return (
+    Date.UTC(
+      part("year"),
+      part("month") - 1,
+      part("day"),
+      part("hour") % 24,
+      part("minute"),
+      part("second"),
+    ) - wholeSecond
+  )
+}
+
+/**
+ * Convert a validated pure date to the start or end of that day in an IANA
+ * time zone. Intl makes the result independent of the process's own TZ.
+ */
+function zonedDateBoundary(
+  date: { year: number; month: number; day: number },
+  boundary: "start" | "end",
+  timeZone: string,
+): number {
+  const hour = boundary === "start" ? 0 : 23
+  const minute = boundary === "start" ? 0 : 59
+  const second = boundary === "start" ? 0 : 59
+  const millisecond = boundary === "start" ? 0 : 999
+  const utcGuess = Date.UTC(
+    date.year,
+    date.month - 1,
+    date.day,
+    hour,
+    minute,
+    second,
+    millisecond,
+  )
+  const offset = timeZoneOffsetMs(utcGuess, timeZone)
+  const adjusted = utcGuess - offset
+  // Re-read the offset at the adjusted instant so DST transitions settle on
+  // the correct side instead of using the offset of the wrong wall-clock day.
+  const adjustedOffset = timeZoneOffsetMs(adjusted, timeZone)
+  return adjustedOffset === offset ? adjusted : utcGuess - adjustedOffset
+}
+
 function parseExportTime(
   name: "--since" | "--until",
   raw: string | undefined,
   boundary: "start" | "end",
+  timeZone: string | undefined,
 ): number | undefined {
   if (raw === undefined) return undefined
   const value = raw.trim()
@@ -414,7 +492,11 @@ function parseExportTime(
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
   }
   const prefix = parseDatePrefix(name, value)
-  if (prefix?.pure) return localDateBoundary(prefix, boundary)
+  if (prefix?.pure) {
+    return timeZone === undefined
+      ? localDateBoundary(prefix, boundary)
+      : zonedDateBoundary(prefix, boundary, timeZone)
+  }
   const timestamp = Date.parse(value)
   if (!Number.isFinite(timestamp)) {
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
@@ -452,8 +534,9 @@ async function commandExport(values: CliValues): Promise<void> {
   }
   const scope = parseExportScope(values.scope)
   const source = parseExportSource(values.source)
-  const since = parseExportTime("--since", values.since, "start")
-  const until = parseExportTime("--until", values.until, "end")
+  const timeZone = parseExportTimeZone(values.timezone)
+  const since = parseExportTime("--since", values.since, "start", timeZone)
+  const until = parseExportTime("--until", values.until, "end", timeZone)
   if (since !== undefined && until !== undefined && since > until) {
     throw new Error(
       `--since must not be later than --until (${values.since} > ${values.until})`,
@@ -775,8 +858,6 @@ async function main(): Promise<void> {
     "include-sensitive": { type: "boolean" as const },
     "by-kind": { type: "boolean" as const },
     "by-source": { type: "boolean" as const },
-    since: { type: "string" as const },
-    until: { type: "string" as const },
     out: { type: "string" as const },
     in: { type: "string" as const },
     id: { type: "string" as const },
@@ -788,12 +869,25 @@ async function main(): Promise<void> {
     help: { type: "boolean" as const },
   }
 
+  // --since/--until/--timezone belong to export only. Every other command
+  // lets parseArgs reject them as unknown options (exit 1) instead of silently
+  // accepting a filter it will never apply.
+  const commandOptions =
+    command === "export"
+      ? {
+          ...commonOptions,
+          since: { type: "string" as const },
+          until: { type: "string" as const },
+          timezone: { type: "string" as const },
+        }
+      : commonOptions
+
   // recall accepts repeatable --kind filters; remember keeps its single value
   // (repeating it still resolves to the last value, as before).
   const options =
     command === "recall"
-      ? { ...commonOptions, kind: { type: "string" as const, multiple: true as const } }
-      : { ...commonOptions, kind: { type: "string" as const } }
+      ? { ...commandOptions, kind: { type: "string" as const, multiple: true as const } }
+      : { ...commandOptions, kind: { type: "string" as const } }
 
   const { values, positionals } = parseArgs({
     args: argv.slice(1),
