@@ -40,6 +40,7 @@ interface MemoryRow {
   readonly source: unknown
   readonly confidence: number
   readonly sensitivity: string
+  readonly status: string
   readonly valid_from: unknown
   readonly valid_to: unknown
   readonly created_at: unknown
@@ -88,6 +89,7 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     source: row.source as MemorySource,
     confidence: row.confidence,
     sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
+    ...(row.status === "candidate" ? { status: "candidate" as const } : {}),
     ...(iso(row.valid_from) === undefined ? {} : { validFrom: iso(row.valid_from) }),
     ...(iso(row.valid_to) === undefined ? {} : { validTo: iso(row.valid_to) }),
     createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
@@ -134,11 +136,11 @@ export class PostgresTextStore implements TextMemoryStore {
     await this.client.query(
       `INSERT INTO ${TABLE} (
         id, schema_version, scope, owner_id, project_id, kind, title, text,
-        facts, tags, source, confidence, sensitivity, valid_from, valid_to,
+        facts, tags, source, confidence, sensitivity, status, valid_from, valid_to,
         created_at, updated_at, supersedes, checksum, search_text, search_vector
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15,
-        $16,$17,$18::jsonb,$19,$20,to_tsvector('simple',$20)
+        $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,
+        $17,$18,$19::jsonb,$20,$21,to_tsvector('simple',$21)
       )
       ON CONFLICT (id) DO UPDATE SET
         schema_version=EXCLUDED.schema_version,
@@ -153,6 +155,7 @@ export class PostgresTextStore implements TextMemoryStore {
         source=EXCLUDED.source,
         confidence=EXCLUDED.confidence,
         sensitivity=EXCLUDED.sensitivity,
+        status=EXCLUDED.status,
         valid_from=EXCLUDED.valid_from,
         valid_to=EXCLUDED.valid_to,
         updated_at=EXCLUDED.updated_at,
@@ -174,6 +177,7 @@ export class PostgresTextStore implements TextMemoryStore {
         JSON.stringify(record.source),
         record.confidence,
         record.sensitivity,
+        record.status ?? "confirmed",
         record.validFrom ?? null,
         record.validTo ?? null,
         record.createdAt,
@@ -340,6 +344,7 @@ export class PostgresTextStore implements TextMemoryStore {
         source JSONB NOT NULL,
         confidence DOUBLE PRECISION NOT NULL,
         sensitivity TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'confirmed',
         valid_from TIMESTAMPTZ,
         valid_to TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL,
@@ -349,6 +354,9 @@ export class PostgresTextStore implements TextMemoryStore {
         search_text TEXT NOT NULL,
         search_vector TSVECTOR NOT NULL
       )`,
+    )
+    await this.client.query(
+      `ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'confirmed'`,
     )
     await this.client.query(
       `CREATE INDEX IF NOT EXISTS ${TABLE}_scope_idx

@@ -57,6 +57,7 @@ test("report session fact tags are trimmed and deduplicated", async () => {
         text: "发布固定使用 release 分支。",
         kind: "convention",
         tags: [" release ", "release"],
+        status: "confirmed",
       },
     ],
   })
@@ -69,6 +70,55 @@ test("report session fact tags are trimmed and deduplicated", async () => {
   })
   assert.equal(hits.length, 1)
   assert.deepEqual(hits[0]?.record.tags, ["butler", "release"])
+})
+
+test("session facts default to candidate and stay out of recall until confirmed", async () => {
+  const service = createService()
+  await service.reportSession({
+    ownerId: "user-1",
+    sessionId: "session-candidate",
+    summary: "从对话里推断出一个约定。",
+    occurredAt: "2026-11-30T00:00:00.000Z",
+    facts: [
+      {
+        title: "提交信息",
+        text: "提交信息统一使用中文。",
+        kind: "convention",
+      },
+    ],
+  })
+
+  const visible = await service.recall({ ownerId: "user-1", text: "提交信息" })
+  assert.equal(visible.length, 0)
+
+  const review = await service.recall({
+    ownerId: "user-1",
+    text: "提交信息",
+    includeCandidates: true,
+  })
+  assert.equal(review.length, 1)
+  assert.equal(review[0]?.record.status, "candidate")
+
+  await service.reportSession({
+    ownerId: "user-1",
+    sessionId: "session-candidate",
+    summary: "主人确认了提交信息约定。",
+    occurredAt: "2026-11-30T00:00:01.000Z",
+    facts: [
+      {
+        title: "提交信息",
+        text: "提交信息统一使用中文。",
+        kind: "convention",
+        status: "confirmed",
+      },
+    ],
+  })
+  const confirmed = await service.recall({ ownerId: "user-1", text: "提交信息" })
+  assert.ok(
+    confirmed.some(
+      (hit) => hit.record.title === "提交信息" && hit.record.status !== "candidate",
+    ),
+  )
 })
 
 test("report task returns a clear issue for an empty item tag", async () => {

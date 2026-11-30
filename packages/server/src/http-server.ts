@@ -284,6 +284,9 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             ...(optionalBoolean(body, "includeExpired") === undefined
               ? {}
               : { includeExpired: optionalBoolean(body, "includeExpired") }),
+            ...(optionalBoolean(body, "includeCandidates") === undefined
+              ? {}
+              : { includeCandidates: optionalBoolean(body, "includeCandidates") }),
           }
           sendJson(response, 200, { hits: await service.recall(recall) })
           return

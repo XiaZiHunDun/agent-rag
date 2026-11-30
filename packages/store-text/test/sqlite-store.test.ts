@@ -34,6 +34,7 @@ function record(
     facts?: MemoryRecord["facts"]
     sensitivity?: MemoryRecord["sensitivity"]
     confidence?: number
+    status?: MemoryRecord["status"]
     validTo?: string
     updatedAt?: string
   },
@@ -46,6 +47,7 @@ function record(
     kind: overrides.kind ?? "note",
     title: overrides.title,
     text: overrides.text,
+    ...(overrides.status === undefined ? {} : { status: overrides.status }),
     source: {
       kind: "manual",
       ref: `test:${overrides.title}`,
@@ -248,5 +250,19 @@ test("reopening the file keeps records and the FTS index", async () => {
     assert.equal((await second.search({ scope: p1, text: "检索", limit: 5 })).length, 1)
   } finally {
     second.close()
+  }
+})
+
+test("persists candidate status while ordinary records stay confirmed", async () => {
+  const store = await SqliteTextStore.open(file)
+  try {
+    await store.upsert(
+      record(userScope, { id: "cand", title: "候选", text: "候选内容", status: "candidate" }),
+    )
+    await store.upsert(record(userScope, { id: "plain", title: "普通", text: "普通内容" }))
+    assert.equal((await store.get("cand"))?.status, "candidate")
+    assert.notEqual((await store.get("plain"))?.status, "candidate")
+  } finally {
+    store.close()
   }
 })

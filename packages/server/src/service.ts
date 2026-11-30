@@ -237,6 +237,13 @@ function validateSessionFacts(facts: unknown): void {
     if (fields["tags"] !== undefined) {
       validateStringList(fields["tags"], `facts[${index}].tags`)
     }
+    if (
+      fields["status"] !== undefined &&
+      fields["status"] !== "candidate" &&
+      fields["status"] !== "confirmed"
+    ) {
+      throw new AgentRagRequestError(`facts[${index}].status must be candidate or confirmed`)
+    }
   }
 }
 
@@ -506,6 +513,9 @@ export class AgentRagService {
         ? {}
         : { includeSensitive: request.includeSensitive }),
       ...(request.includeExpired === undefined ? {} : { includeExpired: request.includeExpired }),
+      ...(request.includeCandidates === undefined
+        ? {}
+        : { includeCandidates: request.includeCandidates }),
     })
   }
 

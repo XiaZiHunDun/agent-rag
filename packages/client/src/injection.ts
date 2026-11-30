@@ -2,14 +2,43 @@ import type {
   MemoryFacts,
   MemoryHit,
   MemoryKind,
+  MemoryQuery,
   MemorySensitivity,
   ProjectLocator,
   TextMemoryStore,
 } from "@agent-rag/core"
-import { buildMemoryContext, type MemoryContextResult } from "@agent-rag/core"
+import {
+  MAX_MEMORY_LIMIT,
+  buildMemoryContext,
+  resolveLimit,
+  type MemoryContextResult,
+} from "@agent-rag/core"
 
 /** Kinds that are injected even when they do not match the current goal. */
 export const PINNED_USER_KINDS: readonly MemoryKind[] = ["profile", "preference", "commitment"]
+
+/**
+ * Candidates are model-inferred and not yet confirmed by the owner, so they are
+ * filtered out of recall/injection by default (docs/15 §十七). We overscan and
+ * then trim so a few candidates don't shrink the result set below the limit.
+ */
+const CANDIDATE_OVERSCAN = 3
+
+export async function searchVisible(
+  store: TextMemoryStore,
+  query: MemoryQuery,
+  includeCandidates: boolean,
+): Promise<readonly MemoryHit[]> {
+  if (includeCandidates) return store.search(query)
+  const limit = resolveLimit(query.limit)
+  const hits = await store.search({
+    ...query,
+    limit: Math.min(MAX_MEMORY_LIMIT, limit * CANDIDATE_OVERSCAN),
+  })
+  return hits
+    .filter((hit) => hit.record.status !== "candidate")
+    .slice(0, limit)
+}
 
 export interface MemoryInjectionRequest {
   readonly ownerId: string
@@ -56,31 +85,31 @@ export async function collectInjection(
   const userScope = { scope: "user" as const, ownerId: request.ownerId }
 
   const [pinned, userMatched, projectHits] = await Promise.all([
-    store.search({
+    searchVisible(store, {
       scope: userScope,
       text: "",
       kinds: PINNED_USER_KINDS,
       limit: request.pinnedLimit ?? 3,
       includeSensitive,
       ...now,
-    }),
+    }, false),
     query
-      ? store.search({
+      ? searchVisible(store, {
           scope: userScope,
           text: query,
           limit: request.userLimit ?? 6,
           includeSensitive,
           ...now,
-        })
+        }, false)
       : Promise.resolve([] as readonly MemoryHit[]),
     request.projectId
-      ? store.search({
+      ? searchVisible(store, {
           scope: { scope: "project", ownerId: request.ownerId, projectId: request.projectId },
           text: query,
           limit: request.projectLimit ?? 8,
           includeSensitive,
           ...now,
-        })
+        }, false)
       : Promise.resolve([] as readonly MemoryHit[]),
   ])
 
@@ -135,6 +164,11 @@ export interface SessionFactInput {
   readonly tags?: readonly string[]
   readonly confidence?: number
   readonly sensitivity?: MemorySensitivity
+  /**
+   * `candidate` (default) keeps an inferred fact out of recall/injection until
+   * the owner confirms it; `confirmed` writes it as an owner-approved fact.
+   */
+  readonly status?: "candidate" | "confirmed"
 }
 
 export interface SessionProfileInput {
@@ -175,6 +209,8 @@ export interface RecallRequest {
   readonly minConfidence?: number
   readonly includeSensitive?: boolean
   readonly includeExpired?: boolean
+  /** Review mode: include unconfirmed candidates. Default false. */
+  readonly includeCandidates?: boolean
 }
 
 export interface RememberRequest {

@@ -30,7 +30,7 @@ const butlerEvent: ProjectionEvent = {
     summary: "用户确认了发布分支约定。",
     profile: { communicationStyle: "先结论后细节", preferences: ["用要点回答"] },
     facts: [
-      { title: "发布分支", text: "发布分支固定为 release。", kind: "convention", tags: ["release"] },
+      { title: "发布分支", text: "发布分支固定为 release。", kind: "convention", tags: ["release"], status: "confirmed" },
     ],
   },
 }
@@ -98,6 +98,35 @@ test("projects butler and task memory into isolated scopes", async () => {
 
   const leak = await client.recall({ scope: userContext.scope, text: "端口", limit: 5 })
   assert.equal(leak.length, 0)
+})
+
+test("recall hides candidate facts unless review mode is on", async () => {
+  const { client } = makeClient()
+  const candidate = {
+    id: "butler-candidate",
+    type: "butler.session.summarized",
+    occurredAt: "2026-11-17T10:00:01Z",
+    source: { kind: "butler_session" as const, ref: "session-candidate-1" },
+    payload: {
+      userId: "user-1",
+      sessionId: "session-candidate-1",
+      summary: "模型推断出一个约定。",
+      facts: [{ title: "推断约定 zebracandidate", text: "这是模型推断的约定 zebracandidate。", kind: "convention" }],
+    },
+  } satisfies ProjectionEvent
+  await client.project("butler-session", [candidate], userContext)
+
+  const hidden = await client.recall({ scope: userContext.scope, text: "zebracandidate", limit: 5 })
+  assert.equal(hidden.length, 0)
+
+  const review = await client.recall({
+    scope: userContext.scope,
+    text: "zebracandidate",
+    limit: 5,
+    includeCandidates: true,
+  })
+  assert.equal(review.length, 1)
+  assert.equal(review[0]?.record.status, "candidate")
 })
 
 test("re-projecting the same events is a no-op", async () => {

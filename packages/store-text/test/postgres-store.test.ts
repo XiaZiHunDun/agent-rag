@@ -33,6 +33,7 @@ function record(
     supersedes?: readonly string[]
     sensitivity?: MemoryRecord["sensitivity"]
     confidence?: number
+    status?: MemoryRecord["status"]
     validTo?: string
     updatedAt?: string
   },
@@ -45,6 +46,7 @@ function record(
     kind: overrides.kind ?? "note",
     title: overrides.title,
     text: overrides.text,
+    ...(overrides.status === undefined ? {} : { status: overrides.status }),
     source: {
       kind: "manual",
       ref: `test:${overrides.title}`,
@@ -263,4 +265,13 @@ test("multi-term queries use OR semantics like the in-memory index", async () =>
 
   const hits = await store.search({ scope: p1, text: "alpha beta", limit: 10 })
   assert.deepEqual(hits.map((hit) => hit.record.title).sort(), ["两条都有", "只有一条"])
+})
+
+test("persists candidate status while ordinary records stay confirmed", async () => {
+  await store.upsert(
+    record(userScope, { id: "cand", title: "候选", text: "候选内容", status: "candidate" }),
+  )
+  await store.upsert(record(userScope, { id: "plain", title: "普通", text: "普通内容" }))
+  assert.equal((await store.get("cand"))?.status, "candidate")
+  assert.notEqual((await store.get("plain"))?.status, "candidate")
 })

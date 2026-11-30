@@ -34,6 +34,15 @@ export const MEMORY_KINDS = [
 
 export type MemorySensitivity = "normal" | "private" | "secret"
 
+/**
+ * Review state of a projected fact (docs/15 §十七).
+ *
+ * `candidate` — inferred by a model and not yet confirmed by the owner; kept out
+ * of recall/injection by default. `confirmed` — safe to inject. Records written
+ * before this field existed have no `status` and are treated as confirmed.
+ */
+export type MemoryReviewStatus = "candidate" | "confirmed"
+
 export type MemorySourceKind =
   | "butler_session"
   | "assistant_session"
@@ -77,6 +86,8 @@ export interface MemoryRecord {
   /** 0..1; low-confidence records should not override explicit facts. */
   readonly confidence: number
   readonly sensitivity: MemorySensitivity
+  /** Absent = confirmed (legacy records). Candidates are excluded from recall. */
+  readonly status?: MemoryReviewStatus
   readonly validFrom?: string
   readonly validTo?: string
   readonly createdAt: string
@@ -100,6 +111,7 @@ export interface MemoryRecordInput {
   readonly source: MemorySource
   readonly confidence?: number
   readonly sensitivity?: MemorySensitivity
+  readonly status?: MemoryReviewStatus
   readonly validFrom?: string
   readonly validTo?: string
   readonly createdAt?: string
@@ -216,6 +228,11 @@ export function validateMemoryRecord(value: unknown): readonly string[] {
     issues.push("sensitivity is invalid")
   }
 
+  const status = value["status"]
+  if (status !== undefined && status !== "candidate" && status !== "confirmed") {
+    issues.push("status must be candidate or confirmed")
+  }
+
   if (value["facts"] !== undefined) {
     if (!isPlainObject(value["facts"])) {
       issues.push("facts must be an object")
@@ -327,6 +344,7 @@ export function createMemoryRecord(input: MemoryRecordInput): MemoryRecord {
     source: input.source,
     confidence: input.confidence ?? 0.8,
     sensitivity: input.sensitivity ?? "normal",
+    ...(input.status === undefined ? {} : { status: input.status }),
     ...(input.validFrom === undefined ? {} : { validFrom: input.validFrom }),
     ...(input.validTo === undefined ? {} : { validTo: input.validTo }),
     createdAt,

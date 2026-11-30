@@ -16,6 +16,11 @@ export interface MemoryQuery {
   readonly includeExpired?: boolean
   /** Include sensitivity="secret" records. Default false. */
   readonly includeSensitive?: boolean
+  /**
+   * Include `status="candidate"` records (review / maintenance only).
+   * Default false: unconfirmed facts never reach recall or injection.
+   */
+  readonly includeCandidates?: boolean
   /** Evaluation clock; defaults to now. */
   readonly now?: string
   readonly limit?: number

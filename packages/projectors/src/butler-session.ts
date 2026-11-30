@@ -17,6 +17,8 @@ export interface ButlerFactInput {
   readonly tags?: readonly string[]
   readonly confidence?: number
   readonly sensitivity?: MemorySensitivity
+  /** Inferred facts default to `candidate` and stay out of injection. */
+  readonly status?: "candidate" | "confirmed"
 }
 
 export interface ButlerProfileInput {
@@ -145,6 +147,7 @@ export class ButlerSessionProjector implements Projector {
           },
           confidence: 0.9,
           sensitivity: "normal",
+          status: "confirmed",
           validFrom: event.occurredAt,
           createdAt: event.occurredAt,
           updatedAt: event.occurredAt,
@@ -178,6 +181,7 @@ export class ButlerSessionProjector implements Projector {
           },
           confidence: fact.confidence ?? 0.85,
           sensitivity: fact.sensitivity ?? "normal",
+          status: fact.status ?? "candidate",
           validFrom: event.occurredAt,
           createdAt: event.occurredAt,
           updatedAt: event.occurredAt,

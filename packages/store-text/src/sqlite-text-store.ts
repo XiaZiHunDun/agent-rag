@@ -26,6 +26,7 @@ interface MemoryRow {
   readonly source_json: string
   readonly confidence: number
   readonly sensitivity: string
+  readonly status: string
   readonly valid_from: string | null
   readonly valid_to: string | null
   readonly created_at: string
@@ -83,6 +84,7 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     source: JSON.parse(row.source_json),
     confidence: Number(row.confidence),
     sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
+    ...(row.status === "candidate" ? { status: "candidate" as const } : {}),
     ...(row.valid_from === null ? {} : { validFrom: row.valid_from }),
     ...(row.valid_to === null ? {} : { validTo: row.valid_to }),
     createdAt: row.created_at,
@@ -149,6 +151,7 @@ export class SqliteTextStore implements TextMemoryStore {
         source_json TEXT NOT NULL,
         confidence REAL NOT NULL,
         sensitivity TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'confirmed',
         valid_from TEXT,
         valid_to TEXT,
         valid_from_ms INTEGER,
@@ -176,6 +179,15 @@ export class SqliteTextStore implements TextMemoryStore {
         tokenize = 'unicode61'
       );
     `)
+    // Additive migration for databases created before candidates existed.
+    const columns = this.db.prepare("PRAGMA table_info(memory_records)").all() as {
+      readonly name: string
+    }[]
+    if (!columns.some((column) => column.name === "status")) {
+      this.db.exec(
+        "ALTER TABLE memory_records ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'",
+      )
+    }
   }
 
   close(): void {
@@ -205,10 +217,10 @@ export class SqliteTextStore implements TextMemoryStore {
       .prepare(
         `INSERT INTO memory_records (
            id, scope, owner_id, project_id, kind, title, text, facts_json,
-           tags_json, source_json, confidence, sensitivity, valid_from, valid_to,
+           tags_json, source_json, confidence, sensitivity, status, valid_from, valid_to,
            valid_from_ms, valid_to_ms, created_at, updated_at, updated_at_ms,
            supersedes_json, checksum
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            scope = excluded.scope,
            owner_id = excluded.owner_id,
@@ -221,6 +233,7 @@ export class SqliteTextStore implements TextMemoryStore {
            source_json = excluded.source_json,
            confidence = excluded.confidence,
            sensitivity = excluded.sensitivity,
+           status = excluded.status,
            valid_from = excluded.valid_from,
            valid_to = excluded.valid_to,
            valid_from_ms = excluded.valid_from_ms,
@@ -244,6 +257,7 @@ export class SqliteTextStore implements TextMemoryStore {
         JSON.stringify(record.source),
         record.confidence,
         record.sensitivity,
+        record.status ?? "confirmed",
         record.validFrom ?? null,
         record.validTo ?? null,
         validFromMs,

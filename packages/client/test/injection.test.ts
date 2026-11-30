@@ -31,6 +31,16 @@ async function seed(): Promise<InMemoryTextStore> {
       ...context,
     }),
     createMemoryRecord({
+      scope: "user",
+      ownerId: "user-1",
+      kind: "preference",
+      title: "候选偏好",
+      text: "推断出来的偏好，不应注入。",
+      status: "candidate",
+      source: { kind: "butler_session", ref: "s1" },
+      ...context,
+    }),
+    createMemoryRecord({
       scope: "project",
       ownerId: "user-1",
       projectId: "prj_1",
@@ -78,6 +88,8 @@ test("pins user profile and retrieves project memory for a goal", async () => {
   assert.ok(result.projectHits.some((hit) => hit.record.title === "发布分支"))
   assert.ok(result.projectHits.every((hit) => hit.record.projectId === "prj_1"))
   assert.ok(!result.projectHits.some((hit) => hit.record.title === "其他项目"))
+  assert.ok(!result.userHits.some((hit) => hit.record.title === "候选偏好"))
+  assert.ok(!result.text.includes("推断出来的偏好"))
   assert.ok(!result.text.includes("secret-value-should-not-leak"))
   assert.ok(result.text.includes("## 用户记忆"))
   assert.ok(result.text.includes("## 项目记忆"))
@@ -90,6 +102,25 @@ test("works without a project and still injects the pinned profile", async () =>
   assert.deepEqual(result.projectHits, [])
   assert.ok(result.text.includes("## 用户记忆"))
   assert.ok(!result.text.includes("## 项目记忆"))
+})
+
+test("candidate records never enter the injected block on their own", async () => {
+  const store = new InMemoryTextStore()
+  await store.upsert(
+    createMemoryRecord({
+      scope: "user",
+      ownerId: "user-1",
+      kind: "preference",
+      title: "回复风格",
+      text: "推断：用户喜欢简洁回复。",
+      status: "candidate",
+      source: { kind: "butler_session", ref: "s1" },
+      ...context,
+    }),
+  )
+  const result = await collectInjection(store, { ownerId: "user-1", goal: "回复风格" })
+  assert.equal(result.text, "")
+  assert.equal(result.entries.length, 0)
 })
 
 test("returns an empty block for an unknown user", async () => {

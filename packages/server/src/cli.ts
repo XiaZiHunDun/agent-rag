@@ -66,6 +66,7 @@ interface CliValues {
   readonly tag?: string[]
   readonly "include-expired"?: boolean
   readonly "include-sensitive"?: boolean
+  readonly "include-candidates"?: boolean
   readonly "by-kind"?: boolean
   readonly "by-source"?: boolean
   readonly since?: string
@@ -141,6 +142,7 @@ recall options:
   --min-confidence <n>    Only records with confidence >= n (0..1)
   --include-expired       Include records whose validTo has passed
   --include-sensitive     Include sensitivity=secret records
+  --include-candidates    Review mode: include unconfirmed candidate facts
   --limit <n>             Max hits (integer 1..50, default: 10)
 
 remember options:
@@ -1077,6 +1079,7 @@ async function commandRecall(values: CliValues, positionals: readonly string[]):
     ...(minConfidence === undefined ? {} : { minConfidence }),
     ...(values["include-expired"] ? { includeExpired: true } : {}),
     ...(values["include-sensitive"] ? { includeSensitive: true } : {}),
+    ...(values["include-candidates"] ? { includeCandidates: true } : {}),
   })
   console.log(JSON.stringify(hits, null, 2))
 }

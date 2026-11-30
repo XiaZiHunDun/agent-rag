@@ -224,6 +224,12 @@ rename），锁文件在完成后删除，进程退出后数据仍在；`InMemor
 只存在于当前进程；`PostgresTextStore` 按 `id` 做行级 upsert。`supersedes` 指向的旧记录
 在新记录写入之后由 `retireSupersededRecords` 关闭有效期（写入 `validTo`），不是删除。
 
+**候选事实**：`reportSession` / 嵌入式 `project("butler-session")` 投影出的
+`facts[]` 默认写 `status="candidate"`；画像记录与手动 `remember`、任务回执始终是
+`confirmed`。`status` 缺省的存量记录按 `confirmed` 处理。`recall` 与 `inject` 默认过滤
+候选，只有显式 `includeCandidates: true` 才能在复盘时看到；owner 确认后，用同一
+session + 同一事实标题、`status: "confirmed"` 重新上报即可原地转正（稳定 id 保证不重复）。
+
 **投影**：`projectAndStore` 先跑纯函数 projector，按 `id` 去重后批量 upsert，最后在
 「写入成功且无 issue」时推进 checkpoint。projector 抛错只记入 `issues`，不中断整批，
 checkpoint 不前进，同一批事件可重放；稳定 `stableMemoryId` 保证重放不会产生重复记录。

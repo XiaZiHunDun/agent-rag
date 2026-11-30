@@ -28,6 +28,19 @@ test("creates a validated user-scope record with defaults", () => {
   assert.deepEqual(validateMemoryRecord(record), [])
 })
 
+test("candidate status is optional, persists and is validated", () => {
+  const candidate = createMemoryRecord({ ...base, status: "candidate" })
+  assert.equal(candidate.status, "candidate")
+  assert.deepEqual(validateMemoryRecord(candidate), [])
+  assert.equal(createMemoryRecord(base).status, undefined)
+  assert.throws(
+    () => createMemoryRecord({ ...base, status: "draft" as never }),
+    (error: unknown) =>
+      error instanceof MemoryValidationError &&
+      error.issues.some((issue) => issue.includes("status must be candidate or confirmed")),
+  )
+})
+
 test("project scope requires projectId, user scope forbids it", () => {
   assert.throws(
     () => createMemoryRecord({ ...base, scope: "project" }),

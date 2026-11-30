@@ -163,6 +163,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         minConfidence: z.number().min(0).max(1).optional(),
         includeSensitive: z.boolean().optional(),
         includeExpired: z.boolean().optional(),
+        includeCandidates: z
+          .boolean()
+          .optional()
+          .describe("Review mode: include unconfirmed candidate facts. Default false"),
       },
     },
     async (args) => {
@@ -188,6 +192,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           ? {}
           : { includeSensitive: args.includeSensitive }),
         ...(args.includeExpired === undefined ? {} : { includeExpired: args.includeExpired }),
+        ...(args.includeCandidates === undefined
+          ? {}
+          : { includeCandidates: args.includeCandidates }),
       })
       return textResult(
         hits.map((hit) => ({
@@ -198,6 +205,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           text: hit.record.text,
           score: Number(hit.score.toFixed(4)),
           confidence: hit.record.confidence,
+          status: hit.record.status ?? "confirmed",
           source: hit.record.source,
           updatedAt: hit.record.updatedAt,
         })),

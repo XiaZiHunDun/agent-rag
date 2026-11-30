@@ -117,11 +117,15 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
   "tags": ["release"],
   "minConfidence": 0.5,
   "includeSensitive": false,
-  "includeExpired": false
+  "includeExpired": false,
+  "includeCandidates": false
 }
 ```
 
 不传 `projectId` 时检索 user scope，传入则检索 project scope。响应 `{ "hits": MemoryHit[] }`。
+`status="candidate"` 的记录（会话投影出的推断事实）默认不返回；只有显式传
+`includeCandidates: true`（复盘 / 维护用途）才会出现在结果里，`includeCandidates`
+必须是布尔值，否则返回 `400`。
 
 过滤参数会由 service 统一校验与归一：`limit` 必须是 1..50 的整数，
 `minConfidence` 必须在 0..1 之间，`kinds` 中每项 trim 后必须是已定义的 kind，
@@ -228,9 +232,14 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 `issues` 中。
 
 `facts[]` 的 `title` / `text` trim 后必须非空；`kind`、`confidence`（0..1）、
-`sensitivity` 非法，或 `profile` 的字符串字段/字符串数组/`relationships[].name` /
+`sensitivity`、`status`（`candidate` / `confirmed`）非法，或 `profile` 的字符串字段/字符串数组/`relationships[].name` /
 `relationships[].relation` 类型不对时，直接返回 `400`（MCP 为 `isError`），不再
 静默丢弃事实。`occurredAt` 规则与 `/v1/tasks/report` 相同。
+
+`facts[].status` 省略时按 `candidate` 写入：它是模型从会话里推断出的事实，默认不参与
+召回与注入，直到 owner 用同一 `sessionId` + 同一事实标题、`status: "confirmed"` 重新上报
+（`occurredAt` 需晚于上一次，否则事件 id 相同会被幂等跳过）。画像记录本身始终是
+`confirmed`。
 
 `profile` 可以只传本次变化的部分：service 会读取同一 owner 的 `user-profile` 记录，把
 本次未提供的 `displayName` / `communicationStyle` / `preferences` / `commitments` /

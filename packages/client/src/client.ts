@@ -17,6 +17,7 @@ import {
 } from "@agent-rag/core"
 import {
   collectInjection,
+  searchVisible,
   type MemoryInjectionRequest,
   type MemoryInjectionResult,
 } from "./injection.ts"
@@ -79,7 +80,7 @@ export class AgentRagClient {
   }
 
   async recall(query: MemoryQuery): Promise<readonly MemoryHit[]> {
-    return this.store.search(query)
+    return searchVisible(this.store, query, query.includeCandidates === true)
   }
 
   /** Recall user + project memory and render an injectable system-prompt block. */
