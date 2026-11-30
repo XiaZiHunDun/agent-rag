@@ -267,7 +267,7 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | `memory_recall` | `text`, `scope?`, `projectId?`, `limit?`, `kinds?`, `tags?`, `minConfidence?`, `includeSensitive?`, `includeExpired?` | 命中列表 JSON |
 | `memory_remember` | `kind`, `title`, `text`, `scope?`, `projectId?`, `facts?`, `tags?`, `confidence?`, `sensitivity?` | 新记录 JSON |
 | `memory_report_task` | `taskId`, `goal`, `summary`, `status`, `projectId?`, `project?`, `changedFiles?`, `tests?`, `items?` | `{ projectId, written, recordIds, issues }` |
-| `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?` | `{ written, recordIds, issues }` |
+| `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?`（`facts[].kind?` 须为 `MemoryKind`；`facts[].tags?`、`facts[].confidence?` 0..1、`facts[].sensitivity?` 为 `normal` / `private` / `secret`） | `{ written, recordIds, issues }` |
 | `project_resolve` | `remoteUrl?`, `localPath?`, `name?` | `ProjectIdentity` |
 | `memory_stats` | `byKind?`, `bySource?` | 默认 `{ total, byScope }`；对应参数为 `true` 时追加 `byKind` / `bySource` |
 
@@ -284,9 +284,13 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 查询，`maxChars` 必须是 >= 200 的整数。`memory_remember` 的 `kind` 与
 `sensitivity` 同样在写入前校验，非法值直接报错；其 `tags` 也走与 recall 相同的
 core `normalizeTags` 规则（trim、按首次出现去重，空元素报错），保证三端写入一致。
-`memory_report_task` 的 `items[].tags` 与 `memory_report_session` 的
-`facts[].tags` 使用同一规则；trim 后为空的 tag 不会写入，原因出现在返回的
-`issues` 中。
+`memory_report_task` 的 `items[].kind` 仍只接受 `decision` / `convention` /
+`recipe` / `issue` / `note` / `task_summary` 子集。`memory_report_session` 的
+`facts[].kind` 则在参数解析期按完整 `MEMORY_KINDS` 枚举校验，非法值直接返回
+`isError`；`facts[].confidence` 限制在 0..1，`facts[].sensitivity` 只接受
+`normal` / `private` / `secret`，两者随 fact 写入记录。`memory_report_task`
+的 `items[].tags` 与 `memory_report_session` 的 `facts[].tags` 使用同一规则；
+trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 
 推荐的助手侧调用顺序：
 
