@@ -381,12 +381,23 @@ agent-rag inject --owner user_me --project . --goal "修复登录超时" --inclu
 - `--sensitivity <level>`：可选，只接受 `normal` / `private` / `secret`。
 - `--tag <tag>`：可选，可重复；每项先 trim、按首次出现去重，trim 后为空则拒绝。
   例如 `--tag " release "` 写入后，`recall --tag release` 可以命中。
-- 非法 `--kind` / `--sensitivity` / `--tag` 会在 stderr 报 `invalid --kind` /
-  `invalid --sensitivity` / `tags must contain non-empty strings` 并以 1 退出。
+- `--confidence <0-1>`：可选，写入置信度，必须在 0..1 之间（含边界）。
+- `--valid-from <ISO>` / `--valid-to <ISO>`：可选，写入有效期；必须是 `Date`
+  可解析的 ISO 时间。两者同时给出时，`--valid-to` 必须晚于 `--valid-from`，
+  否则在读取 store 之前直接拒绝。
+- `--facts <json>`：可选，JSON 对象；值只接受 string / number / boolean / null，
+  嵌套对象、数组等其它类型会被拒绝。
+- 非法 `--kind` / `--sensitivity` / `--tag` / `--confidence` / `--valid-from` /
+  `--valid-to` / `--facts` 会在 stderr 报 `invalid --kind` / `invalid --sensitivity` /
+  `tags must contain non-empty strings` / `invalid --confidence` /
+  `invalid --valid-from` / `invalid --valid-to` / `invalid --facts` 并以 1 退出。
 
 ```bash
 agent-rag remember --owner user_me --kind preference --title 回复风格 \
-  --text "先结论，后细节。" --sensitivity private
+  --text "先结论，后细节。" --sensitivity private \
+  --confidence 0.9 --valid-from 2026-01-01T00:00:00.000Z \
+  --valid-to 2026-12-31T23:59:59.999Z \
+  --facts '{"source":"manual","priority":2,"active":true,"note":null}'
 ```
 
 ### `stats [--by-kind] [--by-source]`
@@ -642,7 +653,7 @@ CLI 进程的退出码约定如下：
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` / `invalid --limit: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间；`--limit` 需为 1..50 的整数。 |
-| `invalid --kind: ...` / `invalid --sensitivity: ...` / `tags must contain non-empty strings`（`remember`） | `remember` 的写入字段非法。 | `--kind` 必须是已定义的 `MemoryKind`；`--sensitivity` 只接受 `normal` / `private` / `secret`；`--tag` trim 后不能为空。 |
+| `invalid --kind: ...` / `invalid --sensitivity: ...` / `invalid --confidence: ...` / `invalid --valid-from: ...` / `invalid --valid-to: ...` / `invalid --facts: ...` / `tags must contain non-empty strings`（`remember`） | `remember` 的写入字段非法。 | `--kind` 必须是已定义的 `MemoryKind`；`--sensitivity` 只接受 `normal` / `private` / `secret`；`--tag` trim 后不能为空；`--confidence` 必须是 0..1 的数字；`--valid-from` / `--valid-to` 必须是 ISO 时间，且 `--valid-to` 晚于 `--valid-from`；`--facts` 必须是 JSON 对象，值只能为 string / number / boolean / null。 |
 | `invalid --max-chars: ...` | `inject --max-chars` 非法。 | 必须是 >= 200 的整数；小数、更小的值或非数字都会被拒绝。 |
 | `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` / `invalid --timezone: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--source` 不能为空；`--timezone` 必须是合法 IANA 时区；`--since` / `--until` 接受纯日期、ISO 日期时间（偏移支持 `Z`/`z`/`±HH:MM`/`±HHMM`）及其他 `Date` 可解析值。以 `YYYY-M-D` 开头的值先校验年月日（含闰年），再校验时间/偏移；纯日期和无偏移日期时间按 `--timezone`（默认本机时区）解释，`--until` 取次日本地 `00:00` 减 1ms。非法时报 `not a valid calendar date` / `not a valid time` / `not a valid time offset` / `expected an IANA time zone`，且不写文件。 |
 | `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
