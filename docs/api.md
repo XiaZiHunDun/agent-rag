@@ -207,6 +207,24 @@ CLI、HTTP、MCP 行为一致。
 
 ### GET /v1/stats
 
+默认只返回 `total` 与 `byScope`：
+
+```json
+{
+  "total": 42,
+  "byScope": { "user\u0000user_me\u0000": 10, "project\u0000user_me\u0000prj_…": 32 }
+}
+```
+
+可通过查询参数按需追加分组，两个参数可以同时使用：
+
+| 参数 | 取值 | 说明 |
+| --- | --- | --- |
+| `byKind` | `true` / `false` / `1` / `0` | 为 `true` 或 `1` 时追加 `byKind` |
+| `bySource` | `true` / `false` / `1` / `0` | 为 `true` 或 `1` 时追加 `bySource` |
+
+例如 `GET /v1/stats?byKind=true&bySource=1`：
+
 ```json
 {
   "total": 42,
@@ -217,8 +235,9 @@ CLI、HTTP、MCP 行为一致。
 ```
 
 `bySource` 按 `source.client` 聚合；缺失或空白 `source.client` 的记录计入 `unknown`。
-HTTP 接口始终返回 store 能提供的全部字段；CLI `stats` 与 MCP `memory_stats`
-默认只输出 `total` 与 `byScope`，需要时再分别展开。
+布尔参数只接受 `true` / `false` / `1` / `0`，其他值返回 400，错误信息会指出非法
+参数名。CLI `stats` 与 MCP `memory_stats` 同样默认只输出 `total` 与 `byScope`，
+需要时再分别展开。
 
 ### 状态码
 

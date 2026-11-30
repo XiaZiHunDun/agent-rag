@@ -77,6 +77,9 @@ MCP 在参数解析期对 `kinds` 逐项 trim 后按 `MemoryKind` 枚举校验�
 
 `memory_stats` 默认只返回 `total` 与 `byScope`；传 `byKind: true` /
 `bySource: true` 才追加对应分组，与 CLI `stats --by-kind --by-source` 对齐。
+HTTP `GET /v1/stats` 同样默认只返回 `total` 与 `byScope`；查询串传
+`byKind=true` / `bySource=true`（也接受 `1` / `0`）才追加对应分组，两个参数
+可同时使用，其他布尔值返回 400。
 
 ### 作为 HTTP 服务运行
 
