@@ -91,6 +91,7 @@ interface CliValues {
   readonly expired?: boolean
   readonly "dry-run"?: boolean
   readonly yes?: boolean
+  readonly mcp?: boolean
   readonly help?: boolean
 }
 
@@ -130,6 +131,8 @@ serve options:
   --host <host>           Default 127.0.0.1
   --port <port>           Default 8787
   --token <token>         Require Authorization: Bearer <token> (or AGENT_RAG_TOKEN)
+  --mcp                   Also serve MCP over Streamable HTTP at /mcp
+                          (same token and service as the JSON API)
   --project-root <dir>    Only discover .git for localPaths inside this
                           directory; repeat for multiple roots. When omitted,
                           project resolution does not discover .git.
@@ -366,17 +369,23 @@ async function commandServe(values: CliValues): Promise<void> {
   }
 
   const token = resolveToken(values)
+  const ownerId = values.owner ?? values.user ?? process.env["AGENT_RAG_OWNER_ID"]
   const server = createHttpServer({
     service,
     name: "agent-rag",
     version: VERSION,
     ...(token === undefined ? {} : { token }),
+    ...(ownerId === undefined ? {} : { ownerId }),
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(values.client === undefined ? {} : { defaultClient: values.client }),
+    ...(values.mcp === true ? { mcp: true } : {}),
   })
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
     server.listen(port, host, resolve)
   })
   console.log(`agent-rag ${VERSION} listening on http://${host}:${port}`)
+  if (values.mcp === true) console.log(`mcp: http://${host}:${port}/mcp`)
   if (stores.memoryFile) console.log(`memory: ${stores.memoryFile}`)
   if (stores.sqliteFile) console.log(`sqlite: ${stores.sqliteFile}`)
   if (projectId) console.log(`default project: ${projectId}`)
@@ -1449,6 +1458,7 @@ async function main(): Promise<void> {
     expired: { type: "boolean" as const },
     "dry-run": { type: "boolean" as const },
     yes: { type: "boolean" as const },
+    mcp: { type: "boolean" as const },
     help: { type: "boolean" as const },
   }
 

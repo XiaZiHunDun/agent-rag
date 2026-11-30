@@ -72,6 +72,46 @@ const projectLocatorSchema = z.object({
   name: z.string().optional().describe("Human-readable project name (weak alias)"),
 })
 
+const contextOutputSchema = {
+  text: z.string().describe("Rendered memory block; empty when nothing matched"),
+  entries: z.number().int(),
+  usedChars: z.number().int(),
+  truncated: z.boolean(),
+}
+
+const sourceOutputSchema = z.object({
+  kind: z.string(),
+  ref: z.string(),
+  version: z.string().optional(),
+  client: z.string().optional(),
+  excerpt: z.string().optional(),
+})
+
+const recallHitOutputSchema = z.object({
+  id: z.string(),
+  scope: z.enum(["user", "project"]),
+  kind: z.string(),
+  title: z.string(),
+  text: z.string(),
+  score: z.number(),
+  confidence: z.number(),
+  status: z.string(),
+  source: sourceOutputSchema,
+  updatedAt: z.string(),
+})
+
+const recallOutputSchema = { hits: z.array(recallHitOutputSchema) }
+const statsOutputSchema = {
+  total: z.number().int(),
+  byScope: z.record(z.number()),
+  byKind: z.record(z.number()).optional(),
+  bySource: z.record(z.number()).optional(),
+}
+const feedbackOutputSchema = {
+  accepted: z.number().int(),
+  duplicates: z.number().int(),
+}
+
 function textResult(value: unknown): { content: { type: "text"; text: string }[] } {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
   return { content: [{ type: "text", text }] }
@@ -109,6 +149,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Recall personal and project memory",
       description:
         "Return an injectable memory block for the current task. Call this at session start and prepend the text to your system prompt. Empty text means no relevant memory.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      outputSchema: contextOutputSchema,
       inputSchema: {
         goal: z.string().optional().describe("Current task goal or user request"),
         files: z.array(z.string()).optional().describe("Relevant or changed file paths"),
@@ -137,10 +179,26 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           ? {}
           : { includeSensitive: args.includeSensitive }),
       })
-      if (!result.text) return textResult("(no relevant memory)")
-      return textResult(
-        `${result.text}\n\n<!-- entries=${result.entries.length} chars=${result.usedChars}${result.truncated ? " truncated" : ""} -->`,
-      )
+      if (!result.text) {
+        return {
+          content: [{ type: "text", text: "(no relevant memory)" }],
+          structuredContent: { text: "", entries: 0, usedChars: 0, truncated: false },
+        }
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${result.text}\n\n<!-- entries=${result.entries.length} chars=${result.usedChars}${result.truncated ? " truncated" : ""} -->`,
+          },
+        ],
+        structuredContent: {
+          text: result.text,
+          entries: result.entries.length,
+          usedChars: result.usedChars,
+          truncated: result.truncated,
+        },
+      }
     },
   )
 
@@ -150,6 +208,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Search memory",
       description:
         "Search user or project memory. User scope holds profile/preferences; project scope holds conventions, decisions and task summaries.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      outputSchema: recallOutputSchema,
       inputSchema: {
         text: z.string().describe("Search query; empty string lists recent records"),
         scope: z.enum(["user", "project"]).optional().describe("Defaults to project when projectId is known"),
@@ -202,20 +262,22 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           ? {}
           : { includeCandidates: args.includeCandidates }),
       })
-      return textResult(
-        hits.map((hit) => ({
-          id: hit.record.id,
-          scope: hit.record.scope,
-          kind: hit.record.kind,
-          title: hit.record.title,
-          text: hit.record.text,
-          score: Number(hit.score.toFixed(4)),
-          confidence: hit.record.confidence,
-          status: hit.record.status ?? "confirmed",
-          source: hit.record.source,
-          updatedAt: hit.record.updatedAt,
-        })),
-      )
+      const hitsPayload = hits.map((hit) => ({
+        id: hit.record.id,
+        scope: hit.record.scope,
+        kind: hit.record.kind,
+        title: hit.record.title,
+        text: hit.record.text,
+        score: Number(hit.score.toFixed(4)),
+        confidence: hit.record.confidence,
+        status: hit.record.status ?? "confirmed",
+        source: hit.record.source,
+        updatedAt: hit.record.updatedAt,
+      }))
+      return {
+        content: [{ type: "text", text: JSON.stringify(hitsPayload, null, 2) }],
+        structuredContent: { hits: hitsPayload },
+      }
     },
   )
 
@@ -225,6 +287,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Save a durable fact",
       description:
         "Save an explicit conclusion (preference, convention, decision, recipe...). Do not dump raw transcripts; keep one fact per call.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         kind: memoryKindSchema.describe("Memory kind"),
         title: z.string().describe("Short title"),
@@ -276,6 +344,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Report task outcome",
       description:
         "After finishing a task, report its goal, summary, status and any extracted project knowledge. The server projects it into project memory.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         taskId: z.string(),
         goal: z.string(),
@@ -342,6 +416,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Report session summary",
       description:
         "Report a summarized session with optional profile fields and explicit facts. Raw transcripts are not accepted.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         sessionId: z.string(),
         summary: z.string(),
@@ -402,6 +482,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Resolve project identity",
       description:
         "Resolve a git remote / local path / name to a stable projectId. Different assistants resolving the same repository get the same id and share project memory.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         remoteUrl: z.string().optional(),
         localPath: z.string().optional(),
@@ -424,6 +510,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Report recall feedback",
       description:
         "Record what happened after a memory was returned by recall/injection: shown, referenced, adopted, corrected or ignored. Feedback is an audit log and never changes ranking.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      outputSchema: feedbackOutputSchema,
       inputSchema: {
         recordId: z.string().describe("Id of the memory record the event is about"),
         action: z.enum(MEMORY_FEEDBACK_ACTIONS).describe("What happened after the hit"),
@@ -450,7 +543,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.occurredAt === undefined ? {} : { occurredAt: args.occurredAt }),
         client: defaultClient,
       })
-      return textResult(result)
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        structuredContent: result,
+      }
     },
   )
 
@@ -460,6 +556,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       title: "Memory statistics",
       description:
         "Return record counts grouped by scope. Request byKind or bySource to add those breakdowns.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      outputSchema: statsOutputSchema,
       inputSchema: {
         byKind: z
           .boolean()
@@ -475,12 +573,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     },
     async (args) => {
       const stats = await service.stats(args)
-      return textResult({
+      const payload = {
         total: stats.total,
         byScope: stats.byScope,
         ...(args.byKind === true ? { byKind: stats.byKind ?? {} } : {}),
         ...(args.bySource === true ? { bySource: stats.bySource ?? {} } : {}),
-      })
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
     },
   )
 

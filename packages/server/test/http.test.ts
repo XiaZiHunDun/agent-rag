@@ -16,7 +16,10 @@ interface RunningServer {
   close(): Promise<void>
 }
 
-async function startServer(token?: string): Promise<RunningServer> {
+async function startServer(
+  token?: string,
+  options: { readonly mcp?: boolean; readonly ownerId?: string } = {},
+): Promise<RunningServer> {
   const service = new AgentRagService({
     store: new InMemoryTextStore(),
     registry: new InMemoryProjectRegistry(),
@@ -26,6 +29,8 @@ async function startServer(token?: string): Promise<RunningServer> {
   const server = createHttpServer({
     service,
     ...(token === undefined ? {} : { token }),
+    ...(options.ownerId === undefined ? {} : { ownerId: options.ownerId }),
+    ...(options.mcp === true ? { mcp: true } : {}),
   })
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
@@ -1013,6 +1018,35 @@ test("rejects malformed session facts and profile without writing", async () => 
     const body = (await valid.json()) as { written: number; issues: string[] }
     assert.equal(body.written, 2)
     assert.deepEqual(body.issues, [])
+  } finally {
+    await app.close()
+  }
+})
+
+test("bound owner rejects a different ownerId in body and feedback query", async () => {
+  const app = await startServer("secret", { ownerId: "user-1" })
+  try {
+    const request = (path: string, body?: Record<string, unknown>) =>
+      fetch(`${app.baseUrl}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          authorization: "Bearer secret",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+
+    const mismatched = await request("/v1/recall", { ownerId: "user-2", text: "x" })
+    assert.equal(mismatched.status, 403)
+
+    const mismatchedQuery = await request("/v1/feedback?ownerId=user-2")
+    assert.equal(mismatchedQuery.status, 403)
+
+    const explicit = await request("/v1/recall", { ownerId: "user-1", text: "" })
+    assert.equal(explicit.status, 200)
+
+    const omitted = await request("/v1/context", { goal: "x" })
+    assert.equal(omitted.status, 200)
   } finally {
     await app.close()
   }

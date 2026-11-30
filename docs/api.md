@@ -8,6 +8,8 @@ Authorization: Bearer <token>
 
 `/health` 始终公开并返回 200。配置 `--token` 后，只有携带正确 token 的请求才返回 `total`；未带或 token 错误时只返回 `{ "ok": true, "name": "...", "version": "..." }`。未配置 token 时照旧返回 `total`。token 比较使用 `crypto.timingSafeEqual`（先比长度）。
 
+服务用 `--owner <id>` 启动时，该 owner 即部署的唯一身份：请求可以省略 `ownerId`（按它处理），但显式传入其他值会返回 `403 ownerId is not allowed for this deployment`（`GET /v1/feedback`、`/v1/feedback/stats` 的查询串同样适用，且省略时自动按该 owner 过滤）。未配置 `--owner` 时保持原有的按请求 `ownerId` 行为。
+
 响应均为 JSON；错误格式为 `{ "error": "message" }`。请求体上限 1 MB。
 
 ## HTTP
@@ -425,7 +427,19 @@ SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `
 
 ## MCP 工具
 
-MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可设置默认项目。
+MCP 有两种传输，暴露同一组工具与同一份记忆：
+
+- **stdio**：`agent-rag mcp --owner <id>` 由助手本地拉起，适合单机；
+- **Streamable HTTP**：`agent-rag serve --owner <id> --mcp` 在 JSON API 同端口提供
+  `POST /mcp`（无状态，每个请求独立 server/transport），鉴权与 JSON API 相同，
+  客户端用 `Authorization: Bearer <token>`。`GET` / `DELETE /mcp` 返回 405。
+  远程模式不需要在助手侧安装 Node，云端/多助手可直接连一个共享服务。
+
+`--project <path>` 可设置默认项目；远程 MCP 的默认项目来自 `serve --project`。
+工具声明了 MCP `annotations`（`memory_context` / `memory_recall` / `memory_stats`
+为 `readOnlyHint: true`，`memory_feedback` 为 `idempotentHint: true`），
+`memory_context` / `memory_recall` / `memory_feedback` / `memory_stats`
+同时返回 `structuredContent`，便于强类型客户端直接消费。
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |

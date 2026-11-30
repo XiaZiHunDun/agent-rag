@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 277 个测试
+pnpm test          # 280 个测试
 pnpm typecheck
 ```
 
@@ -50,6 +50,29 @@ MCP 客户端配置示例：
 }
 ```
 
+远程 MCP（Streamable HTTP）不需要在每台助手侧装 Node：给共享服务加 `--mcp`，
+客户端直接连 `http://<host>:8787/mcp`，用同一个 Bearer token：
+
+```bash
+node packages/server/src/cli.ts serve --owner user_me --port 8787 \
+  --token "$AGENT_RAG_TOKEN" --mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "agent-rag": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+`--mcp` 与 JSON API 共用监听端口、token 和同一份记忆；服务用 `--owner` 绑定
+部署的唯一 owner，请求显式传其他 `ownerId` 会得到 403（HTTP）或工具报错（MCP）。
+
 暴露的工具：
 
 | 工具 | 用途 |
@@ -60,6 +83,7 @@ MCP 客户端配置示例：
 | `memory_report_task` | 任务结束后上报目标、摘要、状态与抽取的项目知识 |
 | `memory_report_session` | 上报会话摘要、画像字段与显式事实 |
 | `project_resolve` | remote / 路径 / 名称 → 稳定 projectId |
+| `memory_feedback` | 记录命中后的 shown/referenced/adopted/corrected/ignored（审计，不影响排序） |
 | `memory_stats` | 记忆规模统计（可选按 kind / source 展开） |
 
 `memory_context` 支持 `includeSensitive`，`maxChars` 必须是 >= 200 的整数；
@@ -96,6 +120,22 @@ curl -s http://127.0.0.1:8787/v1/context \
 ```
 
 接口明细见 [docs/api.md](docs/api.md)。
+
+### 用 Docker 运行
+
+镜像内置 Node 24 与 SQLite，启动即同时提供 JSON API 与 `/mcp`：
+
+```bash
+docker build -t agent-rag .
+docker run -d --name agent-rag -p 8787:8787 \
+  -e AGENT_RAG_OWNER_ID=user_me \
+  -e AGENT_RAG_TOKEN=change-me \
+  -v agent-rag-data:/data \
+  agent-rag
+```
+
+入口脚本强制要求 `AGENT_RAG_TOKEN` 与 `AGENT_RAG_OWNER_ID`，避免无鉴权地把记忆
+服务暴露出去；数据落在 `/data/memory.sqlite`（volume）。
 
 生产环境推荐只跑一个共享 `serve` 进程，助手侧 MCP 用远程模式接入：
 

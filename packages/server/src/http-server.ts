@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
 import {
   MEMORY_FEEDBACK_ACTIONS,
   MEMORY_FEEDBACK_SURFACES,
@@ -23,6 +24,7 @@ import {
   type AgentRagService,
   type FeedbackWriteRequest,
 } from "./service.ts"
+import { createMcpServer } from "./mcp-server.ts"
 
 type TaskTests = NonNullable<TaskReportInput["tests"]>
 
@@ -36,6 +38,19 @@ export interface HttpServerOptions {
   readonly maxBodyBytes?: number
   readonly name?: string
   readonly version?: string
+  /**
+   * Canonical owner for this deployment. When set, requests may omit `ownerId`
+   * (it defaults to this value) but must not send a different one.
+   */
+  readonly ownerId?: string
+  /** Default project for the HTTP MCP endpoint's tools. */
+  readonly projectId?: string
+  readonly defaultClient?: string
+  /**
+   * Serve MCP over Streamable HTTP at `/mcp` on this same listener, sharing
+   * the token and service. Off by default; stdio remains the local transport.
+   */
+  readonly mcp?: boolean
 }
 
 class HttpError extends Error {
@@ -63,6 +78,22 @@ function hasValidBearer(header: string | undefined, token: string): boolean {
   const actual = Buffer.from(header)
   if (actual.length !== expected.length) return false
   return timingSafeEqual(actual, expected)
+}
+
+/**
+ * Bind the caller-supplied owner to the deployment's canonical owner. Omitted
+ * values fall back to the service default; a different id is refused instead
+ * of silently reading or writing another owner's memory.
+ */
+function assertOwner(value: string | undefined, ownerId: string | undefined): void {
+  if (ownerId === undefined || value === undefined) return
+  if (value !== ownerId) {
+    throw new HttpError(403, "ownerId is not allowed for this deployment")
+  }
+}
+
+function assertBodyOwner(body: Record<string, unknown>, ownerId: string | undefined): void {
+  assertOwner(optionalString(body, "ownerId"), ownerId)
 }
 
 async function readJson(request: IncomingMessage, maxBytes: number): Promise<unknown> {
@@ -168,8 +199,12 @@ function feedbackAction(body: Record<string, unknown>): MemoryFeedbackAction {
 }
 
 /** One event object from `POST /v1/feedback` (single body or `events[]` item). */
-function readFeedbackEvent(body: Record<string, unknown>): FeedbackWriteRequest {
-  const ownerId = optionalString(body, "ownerId")
+function readFeedbackEvent(
+  body: Record<string, unknown>,
+  ownerId?: string,
+): FeedbackWriteRequest {
+  const eventOwnerId = optionalString(body, "ownerId")
+  assertOwner(eventOwnerId, ownerId)
   const projectId = optionalString(body, "projectId")
   const query = optionalString(body, "query")
   const reason = optionalString(body, "reason")
@@ -177,7 +212,7 @@ function readFeedbackEvent(body: Record<string, unknown>): FeedbackWriteRequest 
   const occurredAt = optionalString(body, "occurredAt")
   const id = optionalString(body, "id")
   return {
-    ...(ownerId === undefined ? {} : { ownerId }),
+    ...(eventOwnerId === undefined ? {} : { ownerId: eventOwnerId }),
     ...(projectId === undefined ? {} : { projectId }),
     recordId: requiredString(body, "recordId"),
     surface: feedbackSurface(body),
@@ -220,7 +255,10 @@ function queryLimit(params: URLSearchParams): number | undefined {
   return value
 }
 
-function feedbackQueryFromUrl(params: URLSearchParams): {
+function feedbackQueryFromUrl(
+  params: URLSearchParams,
+  ownerId?: string,
+): {
   ownerId?: string
   projectId?: string
   recordId?: string
@@ -230,7 +268,10 @@ function feedbackQueryFromUrl(params: URLSearchParams): {
   until?: string
   limit?: number
 } {
-  const ownerId = queryString(params, "ownerId")
+  const requestedOwner = queryString(params, "ownerId")
+  assertOwner(requestedOwner, ownerId)
+  // With a bound deployment owner, never expose another owner's event stream.
+  const resolvedOwner = requestedOwner ?? ownerId
   const projectId = queryString(params, "projectId")
   const recordId = queryString(params, "recordId")
   const surface = queryEnum(params, "surface", MEMORY_FEEDBACK_SURFACES)
@@ -239,7 +280,7 @@ function feedbackQueryFromUrl(params: URLSearchParams): {
   const until = queryString(params, "until")
   const limit = queryLimit(params)
   return {
-    ...(ownerId === undefined ? {} : { ownerId }),
+    ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
     ...(projectId === undefined ? {} : { projectId }),
     ...(recordId === undefined ? {} : { recordId }),
     ...(surface === undefined ? {} : { surface }),
@@ -279,6 +320,8 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
   const maxBodyBytes = options.maxBodyBytes ?? 1_000_000
   const name = options.name ?? "agent-rag"
   const version = options.version ?? "0.1.0"
+  const ownerId = options.ownerId
+  const mcpEnabled = options.mcp === true
 
   return createServer((request, response) => {
     void (async (): Promise<void> => {
@@ -303,6 +346,35 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (mcpEnabled && path === "/mcp") {
+          if (request.method !== "POST") {
+            sendJson(response, 405, {
+              jsonrpc: "2.0",
+              error: { code: -32000, message: "Method not allowed." },
+              id: null,
+            })
+            return
+          }
+          const parsed = await readJson(request, maxBodyBytes)
+          const mcpServer = createMcpServer({
+            service,
+            ...(ownerId === undefined ? {} : { defaultOwnerId: ownerId }),
+            ...(options.projectId === undefined ? {} : { defaultProjectId: options.projectId }),
+            defaultClient: options.defaultClient ?? "mcp-http",
+            version,
+          })
+          // Stateless: one server/transport per POST keeps sessions out of the
+          // JSON API process and lets any number of clients share the service.
+          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+          await mcpServer.connect(transport)
+          response.on("close", () => {
+            void transport.close()
+            void mcpServer.close()
+          })
+          await transport.handleRequest(request, response, parsed)
+          return
+        }
+
         if (request.method === "GET" && path === "/v1/stats") {
           const byKind = queryBoolean(url.searchParams, "byKind")
           const bySource = queryBoolean(url.searchParams, "bySource")
@@ -321,12 +393,16 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
         if (request.method === "GET" && path === "/v1/feedback") {
-          const events = await service.listFeedback(feedbackQueryFromUrl(url.searchParams))
+          const events = await service.listFeedback(
+            feedbackQueryFromUrl(url.searchParams, ownerId),
+          )
           sendJson(response, 200, { events })
           return
         }
         if (request.method === "GET" && path === "/v1/feedback/stats") {
-          const stats = await service.feedbackStats(feedbackQueryFromUrl(url.searchParams))
+          const stats = await service.feedbackStats(
+            feedbackQueryFromUrl(url.searchParams, ownerId),
+          )
           sendJson(response, 200, stats)
           return
         }
@@ -336,6 +412,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
         }
 
         const body = asObject(await readJson(request, maxBodyBytes))
+        assertBodyOwner(body, ownerId)
 
         if (request.method === "POST" && path === "/v1/projects/resolve") {
           const locator: ProjectLocator = {
@@ -456,7 +533,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           const events = body["events"]
           let write: FeedbackWriteRequest | FeedbackWriteRequest[]
           if (events === undefined) {
-            write = readFeedbackEvent(body)
+            write = readFeedbackEvent(body, ownerId)
           } else if (!Array.isArray(events)) {
             throw new HttpError(400, "events must be an array")
           } else {
@@ -464,7 +541,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
               if (typeof item !== "object" || item === null || Array.isArray(item)) {
                 throw new HttpError(400, `events[${index}] must be an object`)
               }
-              return readFeedbackEvent(item as Record<string, unknown>)
+              return readFeedbackEvent(item as Record<string, unknown>, ownerId)
             })
           }
           sendJson(response, 200, await service.recordFeedback(write))
