@@ -692,3 +692,131 @@ test("remember rejects invalid kind and sensitivity with HTTP 400", async () => 
     await app.close()
   }
 })
+
+test("reportTask validates items before writing task or item records", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    const projectId = "proj-report-item-validation"
+
+    const invalidReports: { name: string; keyword: string; body: Record<string, unknown> }[] = [
+      {
+        name: "items is not an array",
+        keyword: "invaliditemsarray",
+        body: {
+          taskId: "task-invalid-items-array",
+          goal: "无效 items 数组",
+          summary: "invaliditemsarray should not be written",
+          status: "completed",
+          items: "not-an-array",
+        },
+      },
+      {
+        name: "item is not an object",
+        keyword: "invaliditemobject",
+        body: {
+          taskId: "task-invalid-item-object",
+          goal: "无效 item 对象",
+          summary: "invaliditemobject should not be written",
+          status: "completed",
+          items: ["not-an-object"],
+        },
+      },
+      {
+        name: "item kind is outside the task item kinds",
+        keyword: "invaliditemkind",
+        body: {
+          taskId: "task-invalid-item-kind",
+          goal: "无效 kind",
+          summary: "invaliditemkind should not be written",
+          status: "completed",
+          items: [
+            {
+              kind: "preference",
+              title: "不允许的 kind",
+              text: "invaliditemkind should not be written",
+            },
+          ],
+        },
+      },
+      {
+        name: "item title is blank after trimming",
+        keyword: "blankitemtitle",
+        body: {
+          taskId: "task-blank-item-title",
+          goal: "空白 title",
+          summary: "blankitemtitle should not be written",
+          status: "completed",
+          items: [
+            {
+              kind: "convention",
+              title: "   ",
+              text: "blankitemtitle should not be written",
+            },
+          ],
+        },
+      },
+      {
+        name: "item text is missing",
+        keyword: "missingitemtext",
+        body: {
+          taskId: "task-missing-item-text",
+          goal: "缺少 text",
+          summary: "missingitemtext should not be written",
+          status: "completed",
+          items: [{ kind: "convention", title: "缺少 text 的条目" }],
+        },
+      },
+    ]
+
+    for (const invalid of invalidReports) {
+      const response = await fetch(`${app.baseUrl}/v1/tasks/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", projectId, ...invalid.body }),
+      })
+      assert.equal(response.status, 400, invalid.name)
+      const payload = (await response.json()) as { error: string }
+      assert.match(payload.error, /items|kind|title|text/, invalid.name)
+
+      const hits = await client.recall({ projectId, text: invalid.keyword })
+      assert.equal(hits.length, 0, `${invalid.name} must not be recalled`)
+      assert.equal((await client.stats()).total, 0, `${invalid.name} must not write records`)
+    }
+
+    const validResponse = await fetch(`${app.baseUrl}/v1/tasks/report`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        projectId,
+        taskId: "task-valid-items",
+        goal: "合法 items",
+        summary: "validsummary should be written",
+        status: "completed",
+        items: [
+          {
+            kind: "decision",
+            title: "合法条目",
+            text: "validitem should be written",
+          },
+        ],
+      }),
+    })
+    assert.equal(validResponse.status, 200)
+    const valid = (await validResponse.json()) as { written: number; issues: string[] }
+    assert.equal(valid.written, 2)
+    assert.deepEqual(valid.issues, [])
+
+    const summaryHits = await client.recall({ projectId, text: "validsummary" })
+    assert.equal(summaryHits.length, 1)
+    assert.equal(summaryHits[0]?.record.kind, "task_summary")
+
+    const itemHits = await client.recall({ projectId, text: "validitem" })
+    assert.equal(itemHits.length, 1)
+    assert.equal(itemHits[0]?.record.title, "合法条目")
+    assert.equal((await client.stats()).total, 2)
+  } finally {
+    await app.close()
+  }
+})

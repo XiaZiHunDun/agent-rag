@@ -77,6 +77,53 @@ export class AgentRagRequestError extends Error {
 const VALID_RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)
 const VALID_SENSITIVITIES: ReadonlySet<string> = new Set(["normal", "private", "secret"])
 
+/** Task report items may only use the kinds exposed by the MCP schema. */
+const TASK_ITEM_KINDS = [
+  "decision",
+  "convention",
+  "recipe",
+  "issue",
+  "note",
+  "task_summary",
+] as const
+const VALID_TASK_ITEM_KINDS: ReadonlySet<string> = new Set(TASK_ITEM_KINDS)
+
+/**
+ * Reject malformed task items before projection.
+ *
+ * Without this, the projector silently dropped items with a missing text and
+ * still wrote the task summary, while unknown kinds surfaced as a 200 report
+ * with an issue instead of a request error.
+ */
+function validateTaskReportItems(items: unknown): void {
+  if (items === undefined) return
+  if (!Array.isArray(items)) {
+    throw new AgentRagRequestError("items must be an array")
+  }
+  for (const [index, item] of items.entries()) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new AgentRagRequestError(`items[${index}] must be an object`)
+    }
+    const fields = item as Record<string, unknown>
+    if (
+      typeof fields["kind"] !== "string" ||
+      !VALID_TASK_ITEM_KINDS.has(fields["kind"])
+    ) {
+      throw new AgentRagRequestError(
+        `items[${index}].kind must be one of ${TASK_ITEM_KINDS.join("|")}`,
+      )
+    }
+    for (const field of ["title", "text"] as const) {
+      const value = fields[field]
+      if (typeof value !== "string" || value.trim().length === 0) {
+        throw new AgentRagRequestError(
+          `items[${index}].${field} must be a non-empty string`,
+        )
+      }
+    }
+  }
+}
+
 /** Reject a non-integer or too-small context budget instead of clamping it. */
 function validateInjectionRequest(request: ServiceInjectionRequest): void {
   if (request.maxChars === undefined) return
@@ -292,6 +339,7 @@ export class AgentRagService {
   }
 
   async reportTask(request: TaskReportRequest): Promise<ReportResult> {
+    validateTaskReportItems(request.items)
     const ownerId = this.requireOwner(request.ownerId)
     const projectId = await this.resolveProjectId(request)
     const occurredAt = request.occurredAt ?? this.clock()
