@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs"
@@ -44,6 +46,41 @@ function record(
     source: { kind: "manual", ref: `test:${id}` },
   })
 }
+
+function fileMode(path: string): number {
+  return statSync(path).mode & 0o777
+}
+
+async function withUmask<T>(mask: number, run: () => Promise<T>): Promise<T> {
+  const previous = process.umask(mask)
+  try {
+    return await run()
+  } finally {
+    process.umask(previous)
+  }
+}
+
+test("creates the snapshot with owner-only permissions", async () => {
+  // A permissive umask must not leak memory content to other local users.
+  await withUmask(0, async () => {
+    const store = await JsonTextStore.open(file)
+    await store.upsert(record("a", "A", "alpha"))
+  })
+
+  assert.equal(fileMode(file), 0o600)
+})
+
+test("overwriting an existing 0644 snapshot leaves it at 0600", async () => {
+  writeFileSync(file, `${JSON.stringify({ version: 1, records: [] })}\n`)
+  chmodSync(file, 0o644)
+
+  await withUmask(0, async () => {
+    const store = await JsonTextStore.open(file)
+    await store.upsert(record("a", "A", "alpha"))
+  })
+
+  assert.equal(fileMode(file), 0o600)
+})
 
 test("persists records and reloads the search index", async () => {
   const first = await JsonTextStore.open(file)

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import {
   InMemoryProjectRegistry,
@@ -50,7 +50,14 @@ export class JsonProjectRegistry extends InMemoryProjectRegistry {
     const snapshot: RegistryFile = { version: 1, identities: this.snapshot() }
     await mkdir(dirname(this.filePath), { recursive: true })
     const tempPath = `${this.filePath}.${randomUUID()}.tmp`
-    await writeFile(tempPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8")
+    await writeFile(tempPath, `${JSON.stringify(snapshot, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    })
     await rename(tempPath, this.filePath)
+    // Registry entries expose local paths, so the file is always owner-only.
+    // The explicit chmod also tightens a pre-existing file whose wider mode
+    // rename would otherwise preserve.
+    await chmod(this.filePath, 0o600)
   }
 }
