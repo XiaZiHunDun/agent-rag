@@ -1,4 +1,4 @@
-import { open, readFile, writeFile } from "node:fs/promises"
+import { chmod, open, readFile, writeFile } from "node:fs/promises"
 import { parseArgs } from "node:util"
 import { AgentRagHttpClient, collectInjection } from "@agent-rag/client"
 import {
@@ -182,6 +182,9 @@ export options:
   --timezone <IANA>       IANA time zone for pure-date boundaries and
                           offset-less date-times (default: process local)
   --force                 Overwrite the destination if it already exists
+                          The output contains secret records and is always
+                          written with mode 0600, including after --force
+                          overwrites an existing, more permissive file
 
 import options:
   --in <path>             Source JSONL file (required)
@@ -740,10 +743,10 @@ async function commandExport(values: CliValues): Promise<void> {
   const content = serializeMemoryJsonl(records)
 
   if (values.force) {
-    await writeFile(values.out, content, "utf8")
+    await writeFile(values.out, content, { encoding: "utf8", mode: 0o600 })
   } else {
     try {
-      const handle = await open(values.out, "wx")
+      const handle = await open(values.out, "wx", 0o600)
       try {
         await handle.writeFile(content, "utf8")
       } finally {
@@ -756,6 +759,10 @@ async function commandExport(values: CliValues): Promise<void> {
       throw error
     }
   }
+  // Exports can contain secret records, so the file is always owner-only.
+  // The explicit chmod also tightens a pre-existing file overwritten by
+  // --force, whose wider mode writeFile would otherwise preserve.
+  await chmod(values.out, 0o600)
 
   console.log(JSON.stringify({ exported: records.length, out: values.out }, null, 2))
 }
