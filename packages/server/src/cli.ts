@@ -147,16 +147,21 @@ export options:
   --since <time>          Only records with createdAt >= time; a pure
                           YYYY-M-D means 00:00:00.000 that day
   --until <time>          Only records with createdAt <= time; a pure
-                          YYYY-M-D means 23:59:59.999 (whole day)
-                          A value starting with YYYY-M-D followed by T, t, a
-                          space or the end is validated as a calendar date
-                          first (including leap years); an invalid date is
-                          rejected. Values with a time or timezone are then
-                          parsed by Date. --since/--until are inclusive and
-                          combine with the other filters using AND; no match
-                          still writes an empty JSONL and exits 0
-  --timezone <IANA>       IANA time zone for pure-date boundaries
-                          (default: the process local time zone)
+                          YYYY-M-D covers the whole local day (next local
+                          00:00 minus 1ms, DST-safe)
+                          The ISO form YYYY-M-D[T|t| ]HH:MM[:SS[.mmm]]
+                          accepts an optional Z or ±HH:MM offset. A value
+                          with an offset uses it; a value without one is read
+                          in --timezone (default: process local zone). Month,
+                          day, hour, minute and second accept 1-2 digits.
+                          Invalid dates, times and offsets are rejected with
+                          a clear reason. Other Date-parsable values keep
+                          their previous behavior. --since/--until are
+                          inclusive and combine with the other filters using
+                          AND; no match still writes an empty JSONL and
+                          exits 0
+  --timezone <IANA>       IANA time zone for pure-date boundaries and
+                          offset-less date-times (default: process local)
   --force                 Overwrite the destination if it already exists
 
 import options:
@@ -360,7 +365,23 @@ function parseExportSource(raw: string | undefined): string | undefined {
   return source
 }
 
+interface DateParts {
+  readonly year: number
+  readonly month: number
+  readonly day: number
+}
+
+interface WallClockParts extends DateParts {
+  readonly hour: number
+  readonly minute: number
+  readonly second: number
+  readonly millisecond: number
+}
+
 const DATE_PREFIX_PATTERN = /^(\d{4})-(\d{1,2})-(\d{1,2})(?=[Tt ]|$)/
+const ISO_DATE_TIME_PATTERN =
+  /^(\d{4})-(\d{1,2})-(\d{1,2})[Tt ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?(.*)$/
+const ISO_OFFSET_PATTERN = /^([+-])(\d{2}):(\d{2})$/
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -378,7 +399,7 @@ function daysInMonth(year: number, month: number): number {
 function parseDatePrefix(
   name: "--since" | "--until",
   value: string,
-): { year: number; month: number; day: number; pure: boolean } | undefined {
+): (DateParts & { readonly pure: boolean }) | undefined {
   const match = DATE_PREFIX_PATTERN.exec(value)
   if (!match) return undefined
   const year = Number(match[1])
@@ -390,20 +411,48 @@ function parseDatePrefix(
   return { year, month, day, pure: match[0].length === value.length }
 }
 
-/** Convert a validated pure date to the local start or end of that day. */
-function localDateBoundary(
-  date: { year: number; month: number; day: number },
-  boundary: "start" | "end",
-): number {
-  // setFullYear avoids the Date constructor's 1900 offset for years 0-99.
+/** UTC timestamp for a wall-clock reading out of a calendar's local time. */
+function utcTimestampFromParts(parts: WallClockParts): number {
+  // setUTCFullYear/setUTCHours avoid the Date constructor's 1900 offset for
+  // years 0-99 and normalize overflowing day numbers (for example day 32).
   const value = new Date(0)
-  value.setFullYear(date.year, date.month - 1, date.day)
-  if (boundary === "start") {
-    value.setHours(0, 0, 0, 0)
-  } else {
-    value.setHours(23, 59, 59, 999)
-  }
+  value.setUTCFullYear(parts.year, parts.month - 1, parts.day)
+  value.setUTCHours(parts.hour, parts.minute, parts.second, parts.millisecond)
   return value.getTime()
+}
+
+/** Local timestamp for a wall-clock reading in the process's own time zone. */
+function localTimestampFromParts(parts: WallClockParts): number {
+  const value = new Date(0)
+  value.setFullYear(parts.year, parts.month - 1, parts.day)
+  value.setHours(parts.hour, parts.minute, parts.second, parts.millisecond)
+  return value.getTime()
+}
+
+/**
+ * Convert a validated pure date to the local start of that day. The end is the
+ * next day's start minus 1ms, so a DST day whose 23:59:59.999 does not exist
+ * still covers exactly the local day.
+ */
+function localDateBoundary(date: DateParts, boundary: "start" | "end"): number {
+  const start = localTimestampFromParts({
+    ...date,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millisecond: 0,
+  })
+  if (boundary === "start") return start
+  return (
+    localTimestampFromParts({
+      ...date,
+      day: date.day + 1,
+      hour: 0,
+      minute: 0,
+      second: 0,
+      millisecond: 0,
+    }) - 1
+  )
 }
 
 /** Validate --timezone early so a bad zone never writes an export file. */
@@ -421,8 +470,8 @@ function parseExportTimeZone(raw: string | undefined): string | undefined {
   return value
 }
 
-/** Offset of `timeZone` at `timestamp`, in milliseconds east of UTC. */
-function timeZoneOffsetMs(timestamp: number, timeZone: string): number {
+/** Wall-clock reading of `timestamp` in an IANA time zone. */
+function zonedWallClockParts(timestamp: number, timeZone: string): WallClockParts {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     calendar: "gregory",
@@ -437,47 +486,146 @@ function timeZoneOffsetMs(timestamp: number, timeZone: string): number {
   }).formatToParts(new Date(timestamp))
   const part = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((item) => item.type === type)?.value)
+  return {
+    year: part("year"),
+    month: part("month"),
+    day: part("day"),
+    hour: part("hour") % 24,
+    minute: part("minute"),
+    second: part("second"),
+    millisecond: new Date(timestamp).getUTCMilliseconds(),
+  }
+}
+
+/** Offset of `timeZone` at `timestamp`, in milliseconds east of UTC. */
+function timeZoneOffsetMs(timestamp: number, timeZone: string): number {
+  const parts = zonedWallClockParts(timestamp, timeZone)
   const wholeSecond = Math.floor(timestamp / 1000) * 1000
+  return utcTimestampFromParts({ ...parts, millisecond: 0 }) - wholeSecond
+}
+
+function sameWallClock(left: WallClockParts, right: WallClockParts): boolean {
   return (
-    Date.UTC(
-      part("year"),
-      part("month") - 1,
-      part("day"),
-      part("hour") % 24,
-      part("minute"),
-      part("second"),
-    ) - wholeSecond
+    left.year === right.year &&
+    left.month === right.month &&
+    left.day === right.day &&
+    left.hour === right.hour &&
+    left.minute === right.minute &&
+    left.second === right.second &&
+    left.millisecond === right.millisecond
   )
 }
 
 /**
+ * Convert a wall-clock reading in an IANA time zone to a UTC timestamp.
+ *
+ * The offset is probed around the naive UTC reading so the result does not
+ * depend on the process's own TZ. Ambiguous fall-back readings resolve to the
+ * earliest matching instant. A spring-forward gap has no matching instant; the
+ * largest candidate is the gap start (pre-transition offset), which shifts the
+ * reading forward by the size of the gap, matching the local Date behavior.
+ */
+function zonedTimestampFromParts(parts: WallClockParts, timeZone: string): number {
+  const day = 86_400_000
+  const utcGuess = utcTimestampFromParts(parts)
+  const offsets = new Set<number>()
+  for (const probe of [
+    utcGuess - 2 * day,
+    utcGuess - day,
+    utcGuess,
+    utcGuess + day,
+    utcGuess + 2 * day,
+  ]) {
+    offsets.add(timeZoneOffsetMs(probe, timeZone))
+  }
+  const candidates = [...offsets].map((offset) => utcGuess - offset)
+  const matching = candidates
+    .filter((candidate) => sameWallClock(zonedWallClockParts(candidate, timeZone), parts))
+    .sort((left, right) => left - right)
+  const earliest = matching[0]
+  if (earliest !== undefined) return earliest
+  return Math.max(...candidates)
+}
+
+/**
  * Convert a validated pure date to the start or end of that day in an IANA
- * time zone. Intl makes the result independent of the process's own TZ.
+ * time zone. The end is the next local day's start minus 1ms, which stays
+ * correct on DST days where 23:59 does not exist or clocks skip midnight.
  */
 function zonedDateBoundary(
-  date: { year: number; month: number; day: number },
+  date: DateParts,
   boundary: "start" | "end",
   timeZone: string,
 ): number {
-  const hour = boundary === "start" ? 0 : 23
-  const minute = boundary === "start" ? 0 : 59
-  const second = boundary === "start" ? 0 : 59
-  const millisecond = boundary === "start" ? 0 : 999
-  const utcGuess = Date.UTC(
-    date.year,
-    date.month - 1,
-    date.day,
+  const start = zonedTimestampFromParts(
+    { ...date, hour: 0, minute: 0, second: 0, millisecond: 0 },
+    timeZone,
+  )
+  if (boundary === "start") return start
+  return (
+    zonedTimestampFromParts(
+      { ...date, day: date.day + 1, hour: 0, minute: 0, second: 0, millisecond: 0 },
+      timeZone,
+    ) - 1
+  )
+}
+
+/**
+ * Parse the ISO-style `YYYY-M-D[T|t| ]HH:MM[:SS[.mmm]][Z|±HH:MM]` form.
+ * An explicit offset wins; without one the value is interpreted in `timeZone`
+ * or, when omitted, in the process's local time zone.
+ */
+function parseIsoTimestamp(
+  name: "--since" | "--until",
+  value: string,
+  date: DateParts,
+  timeZone: string | undefined,
+): number {
+  const match = ISO_DATE_TIME_PATTERN.exec(value)
+  if (!match) {
+    throw new Error(`invalid ${name}: ${value} (not a valid time)`)
+  }
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6] ?? "0")
+  const fraction = match[7]
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw new Error(`invalid ${name}: ${value} (not a valid time)`)
+  }
+  if (fraction !== undefined && fraction.length !== 3) {
+    throw new Error(`invalid ${name}: ${value} (not a valid time)`)
+  }
+  const wall: WallClockParts = {
+    ...date,
     hour,
     minute,
     second,
-    millisecond,
-  )
-  const offset = timeZoneOffsetMs(utcGuess, timeZone)
-  const adjusted = utcGuess - offset
-  // Re-read the offset at the adjusted instant so DST transitions settle on
-  // the correct side instead of using the offset of the wrong wall-clock day.
-  const adjustedOffset = timeZoneOffsetMs(adjusted, timeZone)
-  return adjustedOffset === offset ? adjusted : utcGuess - adjustedOffset
+    millisecond: fraction === undefined ? 0 : Number(fraction),
+  }
+  const offsetText = match[8] ?? ""
+  if (offsetText === "") {
+    return timeZone === undefined
+      ? localTimestampFromParts(wall)
+      : zonedTimestampFromParts(wall, timeZone)
+  }
+
+  let offsetMs: number
+  if (offsetText === "Z") {
+    offsetMs = 0
+  } else {
+    const offset = ISO_OFFSET_PATTERN.exec(offsetText)
+    if (!offset) {
+      throw new Error(`invalid ${name}: ${value} (not a valid time offset)`)
+    }
+    const offsetHour = Number(offset[2])
+    const offsetMinute = Number(offset[3])
+    if (offsetHour > 23 || offsetMinute > 59) {
+      throw new Error(`invalid ${name}: ${value} (not a valid time offset)`)
+    }
+    const sign = offset[1] === "+" ? 1 : -1
+    offsetMs = sign * (offsetHour * 60 + offsetMinute) * 60_000
+  }
+  return utcTimestampFromParts(wall) - offsetMs
 }
 
 function parseExportTime(
@@ -492,16 +640,19 @@ function parseExportTime(
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
   }
   const prefix = parseDatePrefix(name, value)
-  if (prefix?.pure) {
+  if (prefix === undefined) {
+    const timestamp = Date.parse(value)
+    if (!Number.isFinite(timestamp)) {
+      throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
+    }
+    return timestamp
+  }
+  if (prefix.pure) {
     return timeZone === undefined
       ? localDateBoundary(prefix, boundary)
       : zonedDateBoundary(prefix, boundary, timeZone)
   }
-  const timestamp = Date.parse(value)
-  if (!Number.isFinite(timestamp)) {
-    throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
-  }
-  return timestamp
+  return parseIsoTimestamp(name, value, prefix, timeZone)
 }
 
 interface ExportFilters {

@@ -118,15 +118,25 @@ agent-rag import --in ~/agent-rag-backup.jsonl
 
 `export` 默认导出全部记录；`--scope user|project`、`--source <client>`、
 `--since <time>`、`--until <time>` 可组合过滤（AND）。时间比较记录的 `createdAt`，
-闭区间；纯日期 `YYYY-M-D`（月、日各 1-2 位，如 `2026-2-3`）按 `--timezone <IANA>`
-指定的时区解释，默认使用**进程本地时区**：`--since` 取当天 `00:00:00.000`，
-`--until` 取当天 `23:59:59.999`（含全天）。显式 `--timezone` 用 Intl 计算，
-同一参数在不同机器上结果一致。任何以 `YYYY-M-D` 开头且后接 `T`、`t`、空格或
-字符串结束的值，都会先校验年月日（含闰年）；非法日期（如 `2026-02-30`、
-`2026-2-30t00:00:00Z`、`2026-02-29T12:00:00+08:00`）报
-`invalid --since` / `invalid --until`（`not a valid calendar date`），以 1 退出且
-不写输出文件；非法时区报 `invalid --timezone`。其他可被 `Date` 解析的格式保持
-原行为；`--since` 晚于 `--until` 也会报错。`--since`、`--until`、`--timezone`
+闭区间。时间值支持：
+
+- **纯日期** `YYYY-M-D`（月、日各 1-2 位，如 `2026-2-3`）按 `--timezone <IANA>`
+  解释，默认使用**进程本地时区**：`--since` 取当天 `00:00:00.000`；`--until`
+  取**次日本地 `00:00` 起始减 1ms**（含全天，且 DST 当天 `23:59` 不存在或
+  本地 `00:00` 缺失时仍正确）。
+- **ISO 日期时间** `YYYY-M-D[T|t|空格]HH:MM[:SS[.mmm]]`，可选 `Z` 或 `±HH:MM`
+  偏移；月、日、时、分、秒均允许 1-2 位。带偏移按偏移计算；无偏移按
+  `--timezone` 解释（默认进程本地时区）。例如
+  `2026-2-3T12:00:00+08:00` 等价于 `2026-02-03T04:00:00.000Z`。
+- 其他可被 `Date` 解析的格式保持原行为。
+
+任何以 `YYYY-M-D` 开头且后接 `T`、`t`、空格或字符串结束的值，都会先校验年月日
+（含闰年）；非法日期（如 `2026-02-30`、`2026-2-30t00:00:00Z`、
+`2026-02-29T12:00:00+08:00`）报 `invalid --since` / `invalid --until`
+（`not a valid calendar date`）；非法时间/偏移分别报 `not a valid time` /
+`not a valid time offset`，均以 1 退出且不写输出文件；非法时区报
+`invalid --timezone`。显式 `--timezone` 用 Intl 计算，同一参数在不同机器上结果
+一致。`--since` 晚于 `--until` 也会报错。`--since`、`--until`、`--timezone`
 只属于 `export`，`stats`、`recall` 等其他命令传入会报 `Unknown option` 并以 1
 退出。过滤后没有匹配记录时仍会写出空 JSONL 并以 0 退出，输出保持
 `{ "exported": N, "out": "..." }`；目标文件已存在时仍需 `--force` 覆盖。
