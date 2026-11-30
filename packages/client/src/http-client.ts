@@ -155,6 +155,12 @@ export class AgentRagHttpClient {
     // Id/source deletion is global, so it does not require an owner. Scope
     // deletion keeps resolving ownerId from the constructor default.
     const targeted = request.id !== undefined || request.source !== undefined
+    if (
+      targeted &&
+      (request.ownerId !== undefined || request.projectId !== undefined)
+    ) {
+      throw new Error("id/source and ownerId/projectId are mutually exclusive")
+    }
     const body = targeted
       ? { ...request, confirm: true }
       : { ...this.withOwner(request), confirm: true }

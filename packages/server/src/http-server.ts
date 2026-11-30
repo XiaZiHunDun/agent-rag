@@ -397,8 +397,19 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
 
           const id = optionalString(body, "id")
           const source = optionalString(body, "source")
+          const ownerId = optionalString(body, "ownerId")
+          const projectId = optionalString(body, "projectId")
           if (id !== undefined && source !== undefined) {
             throw new HttpError(400, "id and source are mutually exclusive")
+          }
+          if (
+            (id !== undefined || source !== undefined) &&
+            (ownerId !== undefined || projectId !== undefined)
+          ) {
+            throw new HttpError(
+              400,
+              "id/source and ownerId/projectId are mutually exclusive",
+            )
           }
 
           let deleted: number
@@ -408,12 +419,8 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             deleted = await service.forgetBySource(source)
           } else {
             deleted = await service.forget({
-              ...(optionalString(body, "ownerId") === undefined
-                ? {}
-                : { ownerId: optionalString(body, "ownerId") }),
-              ...(optionalString(body, "projectId") === undefined
-                ? {}
-                : { projectId: optionalString(body, "projectId") }),
+              ...(ownerId === undefined ? {} : { ownerId }),
+              ...(projectId === undefined ? {} : { projectId }),
             })
           }
           sendJson(response, 200, { deleted })

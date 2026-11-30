@@ -449,6 +449,38 @@ test("forget rejects id and source together over HTTP", async () => {
   }
 })
 
+test("forget rejects id/source mixed with ownerId/projectId over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    const record = await client.remember({
+      scope: "user",
+      kind: "note",
+      title: "保留",
+      text: "记忆保留",
+    })
+
+    const requests: Record<string, unknown>[] = [
+      { source: "wfxm", ownerId: "user-1" },
+      { id: record.id, projectId: "prj_demo" },
+    ]
+    for (const body of requests) {
+      const response = await fetch(`${app.baseUrl}/v1/forget`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...body, confirm: true }),
+      })
+      assert.equal(response.status, 400, JSON.stringify(body))
+      const payload = (await response.json()) as { error: string }
+      assert.match(payload.error, /mutually exclusive/)
+    }
+
+    assert.equal((await client.recall({ text: "记忆" })).length, 1)
+  } finally {
+    await app.close()
+  }
+})
+
 test("SDK forget sends confirm and supports id and source", async () => {
   const app = await startServer()
   try {
