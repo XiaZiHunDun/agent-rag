@@ -15,10 +15,16 @@ import {
 } from "@agent-rag/core"
 import { createHttpServer } from "./http-server.ts"
 import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
+import { migrateJsonToSqlite } from "./migrate.ts"
 import { runMcpServer } from "./mcp-server.ts"
 import { enrichProjectLocator } from "./project-discovery.ts"
 import { AgentRagService } from "./service.ts"
-import { openStores, type OpenedStores, type StoreKind } from "./store-factory.ts"
+import {
+  defaultDataDir,
+  openStores,
+  type OpenedStores,
+  type StoreKind,
+} from "./store-factory.ts"
 
 const VERSION = "0.1.0"
 
@@ -28,6 +34,7 @@ const NO_PROJECT_ROOT_WARNING =
 interface CliValues {
   readonly "data-dir"?: string
   readonly store?: string
+  readonly to?: string
   readonly owner?: string
   readonly user?: string
   readonly project?: string
@@ -94,6 +101,8 @@ Commands:
   export --out <path>     Export all memory records as JSONL
   import --in <path>      Import memory records from a JSONL file
                           (add --force to overwrite conflicting ids)
+  migrate --to sqlite     Copy memory.json into memory.sqlite in the data dir
+                          (--dry-run previews; --force merges into a non-empty target)
 
 Common options:
   --owner <id>            Canonical user id (or AGENT_RAG_OWNER_ID)
@@ -152,6 +161,11 @@ stats options:
   --by-kind               Include per-kind record counts
   --by-source             Include per-source.client record counts; records
                           without source.client are counted as unknown
+
+migrate options:
+  --to sqlite             Target store (only sqlite is supported)
+  --dry-run               Report counts without creating or writing the target
+  --force                 Merge into a non-empty memory.sqlite
 
 forget options:
   --id <id>               Delete exactly one record by id, regardless of scope
@@ -296,6 +310,19 @@ function createService(
 
 function resolveToken(values: CliValues): string | undefined {
   return values.token ?? process.env["AGENT_RAG_TOKEN"]
+}
+
+async function commandMigrate(values: CliValues): Promise<void> {
+  const to = values.to ?? "sqlite"
+  if (to !== "sqlite") {
+    throw new Error(`unsupported migration target: ${to} (expected sqlite)`)
+  }
+  const result = await migrateJsonToSqlite({
+    dataDir: values["data-dir"] ?? defaultDataDir(),
+    force: values.force === true,
+    dryRun: values["dry-run"] === true,
+  })
+  console.log(JSON.stringify(result, null, 2))
 }
 
 async function commandServe(values: CliValues): Promise<void> {
@@ -1294,6 +1321,7 @@ async function main(): Promise<void> {
     id: { type: "string" as const },
     source: { type: "string" as const },
     force: { type: "boolean" as const },
+    to: { type: "string" as const },
     expired: { type: "boolean" as const },
     "dry-run": { type: "boolean" as const },
     yes: { type: "boolean" as const },
@@ -1350,6 +1378,9 @@ async function main(): Promise<void> {
       return
     case "import":
       await commandImport(cliValues)
+      return
+    case "migrate":
+      await commandMigrate(cliValues)
       return
     case "recall":
       await commandRecall(cliValues, positionals)

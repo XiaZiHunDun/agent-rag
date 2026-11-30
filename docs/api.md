@@ -617,6 +617,26 @@ agent-rag import --in ~/agent-rag-backup.jsonl --force
 `imported` 只统计新增记录；`overwritten` 在未带 `--force` 时为 `0`。导入不校验
 记录是否属于当前 `--owner`，备份中的 `ownerId` / `projectId` 原样保留，便于跨机器迁移。
 
+### `migrate`
+
+把同一数据目录下的 `memory.json` 复制到 `memory.sqlite`：
+
+```bash
+agent-rag migrate --to sqlite
+agent-rag migrate --to sqlite --dry-run
+agent-rag migrate --to sqlite --force
+```
+
+- 源文件不存在时报 `JSON snapshot not found: <path>` 并以 1 退出；
+- 目标已有记录时必须带 `--force`，否则拒绝并退出 1；`--force` 按 id 覆盖合并；
+- 源记录先由 JSON store 完整校验，再分批写入 SQLite；写完后逐条读回并比较
+  `checksum`，任一不一致即报错退出；
+- `--dry-run` 只输出 `sourceRecords` / `existingRecords`，不会创建目标文件；
+- 成功输出 `{ sourceFile, targetFile, sourceRecords, existingRecords, migrated, verified, dryRun }`；
+- `projects.json` 不迁移：SQLite store 与 JSON store 共用同一份项目注册表。
+
+`node:sqlite` 首次打开时会打印实验警告，属预期行为。
+
 ### `forget`
 
 三种模式（`--id` 与 `--source` 互斥）：

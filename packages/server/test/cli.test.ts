@@ -260,3 +260,95 @@ test("CLI can use the experimental sqlite store", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("migrate copies the JSON snapshot into SQLite and refuses unsafe targets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-migrate-"))
+  try {
+    const dataDir = join(dir, "data")
+    const remember = (...args: readonly string[]) =>
+      runCli("remember", "--data-dir", dataDir, ...args)
+
+    assert.equal(
+      remember(
+        "--owner", "user-1", "--scope", "user", "--kind", "preference",
+        "--title", "迁移用户偏好", "--text", "偏好中文回复",
+        "--tag", "pref", "--facts", '{"level":"high"}',
+      ).status,
+      0,
+    )
+    assert.equal(
+      remember(
+        "--owner", "user-1", "--project-id", "proj-migrate", "--kind", "decision",
+        "--title", "迁移决策", "--text", "使用 SQLite FTS5",
+        "--tag", "deploy", "--sensitivity", "secret",
+        "--valid-from", "2020-01-01T00:00:00Z", "--valid-to", "2021-01-01T00:00:00Z",
+      ).status,
+      0,
+    )
+
+    const dryRun = runCli("migrate", "--data-dir", dataDir, "--to", "sqlite", "--dry-run")
+    assert.equal(dryRun.status, 0)
+    const preview = JSON.parse(dryRun.stdout) as {
+      sourceRecords: number
+      migrated: number
+      dryRun: boolean
+    }
+    assert.equal(preview.sourceRecords, 2)
+    assert.equal(preview.migrated, 0)
+    assert.equal(preview.dryRun, true)
+    assert.equal(existsSync(join(dataDir, "memory.sqlite")), false)
+
+    const migrated = runCli("migrate", "--data-dir", dataDir, "--to", "sqlite")
+    assert.equal(migrated.status, 0)
+    const result = JSON.parse(migrated.stdout) as {
+      sourceRecords: number
+      existingRecords: number
+      migrated: number
+      verified: number
+      dryRun: boolean
+    }
+    assert.equal(result.sourceRecords, 2)
+    assert.equal(result.existingRecords, 0)
+    assert.equal(result.migrated, 2)
+    assert.equal(result.verified, 2)
+    assert.equal(result.dryRun, false)
+    assert.equal(existsSync(join(dataDir, "memory.sqlite")), true)
+
+    const stats = JSON.parse(
+      runCli("stats", "--store", "sqlite", "--data-dir", dataDir).stdout,
+    ) as { total: number }
+    assert.equal(stats.total, 2)
+
+    const recalled = JSON.parse(
+      runCli(
+        "recall", "--store", "sqlite", "--data-dir", dataDir,
+        "--owner", "user-1", "--project-id", "proj-migrate",
+        "--include-expired", "--include-sensitive", "--text", "SQLite",
+      ).stdout,
+    ) as { record: { title: string; sensitivity: string } }[]
+    assert.equal(recalled.length, 1)
+    assert.equal(recalled[0]?.record.title, "迁移决策")
+    assert.equal(recalled[0]?.record.sensitivity, "secret")
+
+    const refused = runCli("migrate", "--data-dir", dataDir, "--to", "sqlite")
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /already has 2 records/)
+
+    const forced = runCli("migrate", "--data-dir", dataDir, "--to", "sqlite", "--force")
+    assert.equal(forced.status, 0)
+    const merged = JSON.parse(forced.stdout) as { existingRecords: number; verified: number }
+    assert.equal(merged.existingRecords, 2)
+    assert.equal(merged.verified, 2)
+
+    const unsupported = runCli("migrate", "--data-dir", dataDir, "--to", "postgres")
+    assert.equal(unsupported.status, 1)
+    assert.match(unsupported.stderr, /unsupported migration target/)
+
+    const emptyDir = join(dir, "empty")
+    const missing = runCli("migrate", "--data-dir", emptyDir)
+    assert.equal(missing.status, 1)
+    assert.match(missing.stderr, /JSON snapshot not found/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

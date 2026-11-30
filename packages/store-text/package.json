@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./json": "./src/json-text-store.ts"
   },
   "dependencies": {
     "@agent-rag/core": "workspace:*"

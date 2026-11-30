@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
-import type { DatabaseSync } from "node:sqlite"
+import type { DatabaseSync, StatementSync } from "node:sqlite"
 import {
   resolveLimit,
   scopeKey,
@@ -104,6 +104,7 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
  */
 export class SqliteTextStore implements TextMemoryStore {
   private readonly db: DatabaseSync
+  private readonly statements = new Map<string, StatementSync>()
 
   private constructor(db: DatabaseSync) {
     this.db = db
@@ -116,10 +117,21 @@ export class SqliteTextStore implements TextMemoryStore {
     const { DatabaseSync } = await import("node:sqlite")
     const db = new DatabaseSync(filePath)
     db.exec("PRAGMA journal_mode = WAL")
+    db.exec("PRAGMA synchronous = NORMAL")
+    db.exec("PRAGMA temp_store = MEMORY")
     db.exec("PRAGMA busy_timeout = 5000")
     const store = new SqliteTextStore(db)
     store.migrate()
     return store
+  }
+
+  /** Reuse prepared statements; bulk loads otherwise re-compile every row. */
+  private statement(sql: string): StatementSync {
+    const cached = this.statements.get(sql)
+    if (cached !== undefined) return cached
+    const prepared = this.db.prepare(sql)
+    this.statements.set(sql, prepared)
+    return prepared
   }
 
   private migrate(): void {
@@ -243,13 +255,13 @@ export class SqliteTextStore implements TextMemoryStore {
         record.checksum ?? null,
       )
 
-    this.db.prepare("DELETE FROM memory_tags WHERE record_id = ?").run(record.id)
-    const insertTag = this.db.prepare(
+    this.statement("DELETE FROM memory_tags WHERE record_id = ?").run(record.id)
+    const insertTag = this.statement(
       "INSERT OR IGNORE INTO memory_tags (record_id, tag) VALUES (?, ?)",
     )
     for (const tag of tags) insertTag.run(record.id, tag)
 
-    this.db.prepare("DELETE FROM memory_fts WHERE record_id = ?").run(record.id)
+    this.statement("DELETE FROM memory_fts WHERE record_id = ?").run(record.id)
     this.db
       .prepare(
         "INSERT INTO memory_fts (record_id, title_tokens, body_tokens) VALUES (?, ?, ?)",
@@ -274,9 +286,9 @@ export class SqliteTextStore implements TextMemoryStore {
 
   async delete(id: string): Promise<void> {
     this.transaction(() => {
-      this.db.prepare("DELETE FROM memory_fts WHERE record_id = ?").run(id)
-      this.db.prepare("DELETE FROM memory_tags WHERE record_id = ?").run(id)
-      this.db.prepare("DELETE FROM memory_records WHERE id = ?").run(id)
+      this.statement("DELETE FROM memory_fts WHERE record_id = ?").run(id)
+      this.statement("DELETE FROM memory_tags WHERE record_id = ?").run(id)
+      this.statement("DELETE FROM memory_records WHERE id = ?").run(id)
     })
   }
 
@@ -284,7 +296,7 @@ export class SqliteTextStore implements TextMemoryStore {
     return this.transaction(() => {
       const match = "SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?"
       const params = [scope.scope, scope.ownerId, scope.projectId ?? ""]
-      const rows = this.db.prepare(match).all(...params) as unknown as readonly {
+      const rows = this.statement(match).all(...params) as unknown as readonly {
         id: string
       }[]
       if (rows.length === 0) return 0
@@ -365,7 +377,7 @@ export class SqliteTextStore implements TextMemoryStore {
     }
     params.push(limit)
 
-    const rows = this.db.prepare(sql).all(...params) as unknown as readonly MemoryRow[]
+    const rows = this.statement(sql).all(...params) as unknown as readonly MemoryRow[]
     return rows.map((row) => {
       const record = rowToRecord(row)
       return {
