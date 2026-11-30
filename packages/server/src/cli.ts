@@ -33,6 +33,7 @@ interface CliValues {
   readonly host?: string
   readonly port?: string
   readonly token?: string
+  readonly "project-root"?: readonly string[]
   readonly remote?: string
   readonly "remote-url"?: string
   readonly path?: string
@@ -102,6 +103,9 @@ serve options:
   --host <host>           Default 127.0.0.1
   --port <port>           Default 8787
   --token <token>         Require Authorization: Bearer <token> (or AGENT_RAG_TOKEN)
+  --project-root <dir>    Only discover .git for localPaths inside this
+                          directory; repeat for multiple roots. When omitted,
+                          discovery is unrestricted (startup warning).
 
 mcp options:
   --remote <url>          Use a shared agent-rag server instead of a local store
@@ -240,20 +244,31 @@ async function loadStores(values: CliValues): Promise<OpenedStores> {
   })
 }
 
+function parseProjectRoots(values: CliValues): readonly string[] | undefined {
+  const roots = values["project-root"]?.map((root) => root.trim()).filter(Boolean)
+  return roots && roots.length > 0 ? roots : undefined
+}
+
 async function resolveProjectId(
   stores: OpenedStores,
   values: CliValues,
+  projectRoots?: readonly string[],
 ): Promise<string | undefined> {
   if (values["project-id"]) return values["project-id"]
   const localPath = values.project ?? values.path
   if (!localPath) return undefined
-  return (await stores.registry.resolve(await enrichProjectLocator({ localPath }))).projectId
+  return (
+    await stores.registry.resolve(
+      await enrichProjectLocator({ localPath }, projectRoots),
+    )
+  ).projectId
 }
 
 function createService(
   stores: OpenedStores,
   values: CliValues,
   projectId: string | undefined,
+  projectRoots?: readonly string[],
 ): AgentRagService {
   const ownerId = values.owner ?? values.user ?? process.env["AGENT_RAG_OWNER_ID"]
   return new AgentRagService({
@@ -262,6 +277,7 @@ function createService(
     ...(ownerId === undefined ? {} : { defaultOwnerId: ownerId }),
     defaultClient: values.client ?? process.env["AGENT_RAG_CLIENT"] ?? "cli",
     ...(projectId === undefined ? {} : { defaultProjectId: projectId }),
+    ...(projectRoots === undefined ? {} : { projectRoots }),
   })
 }
 
@@ -271,8 +287,9 @@ function resolveToken(values: CliValues): string | undefined {
 
 async function commandServe(values: CliValues): Promise<void> {
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
-  const service = createService(stores, values, projectId)
+  const projectRoots = parseProjectRoots(values)
+  const projectId = await resolveProjectId(stores, values, projectRoots)
+  const service = createService(stores, values, projectId, projectRoots)
   const host = values.host ?? "127.0.0.1"
   const port = Number(values.port ?? 8787)
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -293,6 +310,11 @@ async function commandServe(values: CliValues): Promise<void> {
   console.log(`agent-rag ${VERSION} listening on http://${host}:${port}`)
   if (stores.memoryFile) console.log(`memory: ${stores.memoryFile}`)
   if (projectId) console.log(`default project: ${projectId}`)
+  if (!projectRoots) {
+    console.warn(
+      "[agent-rag] warning: no --project-root configured; local .git discovery is unrestricted",
+    )
+  }
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
@@ -1223,6 +1245,7 @@ async function main(): Promise<void> {
     host: { type: "string" as const },
     port: { type: "string" as const },
     token: { type: "string" as const },
+    "project-root": { type: "string" as const, multiple: true as const },
     remote: { type: "string" as const },
     "remote-url": { type: "string" as const },
     path: { type: "string" as const },
