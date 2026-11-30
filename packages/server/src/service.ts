@@ -16,6 +16,7 @@ import {
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   type MemoryHit,
+  type MemoryKind,
   type MemoryRecord,
   type MemoryScopeRef,
   type MemoryStoreStats,
@@ -100,8 +101,19 @@ function validateRememberRequest(request: RememberRequest): void {
   }
 }
 
-/** Reject invalid recall filters instead of silently falling back to defaults. */
-function validateRecallRequest(request: RecallRequest): void {
+interface NormalizedRecallFilters {
+  readonly kinds?: readonly MemoryKind[]
+  readonly tags?: readonly string[]
+}
+
+/**
+ * Validate recall filters and normalize the list-valued ones.
+ *
+ * Every transport (CLI, HTTP, MCP) funnels through this function, so `kinds`
+ * and `tags` are trimmed and deduplicated in exactly one place. Empty values
+ * are still rejected rather than silently dropped.
+ */
+function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters {
   if (request.limit !== undefined) {
     if (
       !Number.isInteger(request.limit) ||
@@ -123,27 +135,58 @@ function validateRecallRequest(request: RecallRequest): void {
       throw new AgentRagRequestError("minConfidence must be a number between 0 and 1")
     }
   }
+
+  let kinds: readonly MemoryKind[] | undefined
   if (request.kinds !== undefined) {
     if (!Array.isArray(request.kinds)) {
       throw new AgentRagRequestError("kinds must be an array of memory kinds")
     }
-    for (const kind of request.kinds) {
-      if (typeof kind !== "string" || !VALID_RECALL_KINDS.has(kind)) {
+    const seen = new Set<MemoryKind>()
+    const normalized: MemoryKind[] = []
+    for (const raw of request.kinds) {
+      if (typeof raw !== "string") {
         throw new AgentRagRequestError(
-          `invalid kind: ${String(kind)} (expected one of ${[...VALID_RECALL_KINDS].join("|")})`,
+          `invalid kind: ${String(raw)} (expected one of ${[...VALID_RECALL_KINDS].join("|")})`,
         )
       }
+      const kind = raw.trim()
+      if (!VALID_RECALL_KINDS.has(kind)) {
+        throw new AgentRagRequestError(
+          `invalid kind: ${raw} (expected one of ${[...VALID_RECALL_KINDS].join("|")})`,
+        )
+      }
+      const typed = kind as MemoryKind
+      if (!seen.has(typed)) {
+        seen.add(typed)
+        normalized.push(typed)
+      }
     }
+    kinds = normalized
   }
+
+  let tags: readonly string[] | undefined
   if (request.tags !== undefined) {
     if (!Array.isArray(request.tags) || request.tags.length === 0) {
       throw new AgentRagRequestError("tags must be a non-empty array")
     }
-    for (const tag of request.tags) {
-      if (typeof tag !== "string" || tag.trim().length === 0) {
+    const seen = new Set<string>()
+    const normalized: string[] = []
+    for (const raw of request.tags) {
+      if (typeof raw !== "string" || raw.trim().length === 0) {
         throw new AgentRagRequestError("tags must contain non-empty strings")
       }
+      const tag = raw.trim()
+      if (!seen.has(tag)) {
+        seen.add(tag)
+        normalized.push(tag)
+      }
     }
+    tags = normalized
+  }
+
+  return {
+    ...(kinds === undefined ? {} : { kinds }),
+    ...(tags === undefined ? {} : { tags }),
   }
 }
 
@@ -189,7 +232,7 @@ export class AgentRagService {
   }
 
   async recall(request: RecallRequest): Promise<readonly MemoryHit[]> {
-    validateRecallRequest(request)
+    const filters = normalizeRecallFilters(request)
     const ownerId = this.requireOwner(request.ownerId)
     const scope: MemoryScopeRef = request.projectId
       ? { scope: "project", ownerId, projectId: request.projectId }
@@ -198,8 +241,8 @@ export class AgentRagService {
       scope,
       text: request.text,
       ...(request.limit === undefined ? {} : { limit: request.limit }),
-      ...(request.kinds === undefined ? {} : { kinds: request.kinds }),
-      ...(request.tags === undefined ? {} : { tags: request.tags }),
+      ...(filters.kinds === undefined ? {} : { kinds: filters.kinds }),
+      ...(filters.tags === undefined ? {} : { tags: filters.tags }),
       ...(request.minConfidence === undefined ? {} : { minConfidence: request.minConfidence }),
       ...(request.includeSensitive === undefined
         ? {}

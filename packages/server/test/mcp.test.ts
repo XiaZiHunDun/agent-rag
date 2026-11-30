@@ -146,6 +146,113 @@ test("mcp memory_recall forwards tags, minConfidence and includeExpired", async 
   }
 })
 
+test("mcp memory_stats returns byKind and bySource only when requested", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "note",
+    title: "统计备注",
+    text: "统计备注内容",
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "decision",
+    title: "统计决策",
+    text: "统计决策内容",
+  })
+
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const stats = async (args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const result = await client.callTool({ name: "memory_stats", arguments: args })
+      return JSON.parse(textOf(result)) as Record<string, unknown>
+    }
+
+    const plain = await stats({})
+    assert.equal(plain.total, 2)
+    assert.ok(plain.byScope)
+    assert.equal("byKind" in plain, false)
+    assert.equal("bySource" in plain, false)
+
+    const byKind = await stats({ byKind: true })
+    assert.deepEqual(byKind.byKind, { note: 1, decision: 1 })
+    assert.equal("bySource" in byKind, false)
+
+    const bySource = await stats({ bySource: true })
+    assert.deepEqual(bySource.bySource, { "mcp-test": 2 })
+    assert.equal("byKind" in bySource, false)
+
+    const both = await stats({ byKind: true, bySource: true })
+    assert.deepEqual(both.byKind, { note: 1, decision: 1 })
+    assert.deepEqual(both.bySource, { "mcp-test": 2 })
+
+    const disabled = await stats({ byKind: false, bySource: false })
+    assert.equal("byKind" in disabled, false)
+    assert.equal("bySource" in disabled, false)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp memory_recall trims and deduplicates kinds and tags", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "note",
+    title: "发布约定",
+    text: "发布使用 release 分支",
+    tags: ["release"],
+  })
+
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const result = await client.callTool({
+      name: "memory_recall",
+      arguments: {
+        text: "发布",
+        kinds: [" note ", "note"],
+        tags: [" release ", "release"],
+      },
+    })
+    assert.notEqual(result.isError, true)
+    const hits = JSON.parse(textOf(result)) as { title: string }[]
+    assert.deepEqual(hits.map((hit) => hit.title), ["发布约定"])
+
+    for (const args of [
+      { text: "发布", tags: ["release", "   "] },
+      { text: "发布", kinds: ["note", "   "] },
+    ]) {
+      const invalid = await client.callTool({ name: "memory_recall", arguments: args })
+      assert.equal(invalid.isError, true, JSON.stringify(args))
+      assert.match(textOf(invalid), /invalid kind|non-empty/i)
+    }
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
 test("mcp rejects an invalid memory kind", async () => {
   const service = new AgentRagService({
     store: new InMemoryTextStore(),

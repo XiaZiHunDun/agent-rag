@@ -173,6 +173,36 @@ test("rejects invalid requests and forgets only the target scope", async () => {
   }
 })
 
+test("recall trims and deduplicates kinds and tags over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    await client.remember({
+      scope: "user",
+      kind: "note",
+      title: "发布约定",
+      text: "发布使用 release 分支",
+      tags: ["release"],
+    })
+
+    const response = await fetch(`${app.baseUrl}/v1/recall`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        text: "发布",
+        kinds: [" note ", "note"],
+        tags: [" release ", "release"],
+      }),
+    })
+    assert.equal(response.status, 200)
+    const body = (await response.json()) as { hits: { record: { title: string } }[] }
+    assert.deepEqual(body.hits.map((hit) => hit.record.title), ["发布约定"])
+  } finally {
+    await app.close()
+  }
+})
+
 test("recall rejects invalid filters with HTTP 400", async () => {
   const app = await startServer()
   try {
@@ -184,8 +214,11 @@ test("recall rejects invalid filters with HTTP 400", async () => {
       { minConfidence: -0.1 },
       { minConfidence: 1.5 },
       { kinds: ["not-a-kind"] },
+      { kinds: [""] },
+      { kinds: ["note", "   "] },
       { tags: [] },
       { tags: [""] },
+      { tags: ["release", "   "] },
     ]
     for (const filters of invalidFilters) {
       const response = await fetch(`${app.baseUrl}/v1/recall`, {
