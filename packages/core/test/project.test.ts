@@ -35,6 +35,20 @@ test("rejects empty and unparseable locators", async () => {
   await assert.rejects(registry.resolve({}), ProjectIdentityError)
 })
 
+test("rejects remoteUrls with malformed percent-encoding", () => {
+  for (const remoteUrl of [
+    "https://github.com/a/%zz",
+    "https://github.com/a/%E0%A4%A",
+  ]) {
+    assert.throws(
+      () => normalizeRemoteUrl(remoteUrl),
+      (error: unknown) =>
+        error instanceof ProjectIdentityError && /cannot parse remoteUrl/.test(error.message),
+      remoteUrl,
+    )
+  }
+})
+
 test("different clones of the same remote share one projectId", async () => {
   const registry = new InMemoryProjectRegistry({ now: () => "2026-11-27T00:00:00.000Z" })
   const wfxm = await registry.resolve({

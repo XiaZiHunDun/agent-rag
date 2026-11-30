@@ -24,7 +24,7 @@ Authorization: Bearer <token>
 { "remoteUrl": "git@github.com:owner/repo.git", "localPath": "/path/to/repo", "name": "repo" }
 ```
 
-三个字段至少一个；只给 `localPath` 时服务端会读取 `.git/config` 的 origin。
+三个字段至少一个；只给 `localPath` 时服务端会读取 `.git/config` 的 origin。`remoteUrl` 不是可解析的 URL（含 `%zz`、`%E0%A4%A` 等畸形百分号编码）时返回 `400`。
 
 ```json
 {
