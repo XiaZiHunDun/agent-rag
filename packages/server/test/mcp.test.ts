@@ -89,3 +89,124 @@ test("mcp server exposes memory tools and shares the service state", async () =>
     await server.close()
   }
 })
+
+test("mcp memory_recall forwards tags, minConfidence and includeExpired", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "convention",
+    title: "发布标签",
+    text: "发布使用 release",
+    tags: ["release"],
+    confidence: 0.9,
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "note",
+    title: "发布低置信",
+    text: "发布实验",
+    confidence: 0.2,
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "note",
+    title: "发布过期",
+    text: "发布旧流程",
+    validTo: "2020-01-01T00:00:00.000Z",
+  })
+
+  const server = createMcpServer({
+    service,
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const titles = async (args: Record<string, unknown>): Promise<string[]> => {
+      const result = await client.callTool({ name: "memory_recall", arguments: args })
+      return (JSON.parse(textOf(result)) as { title: string }[]).map((hit) => hit.title)
+    }
+
+    assert.deepEqual(await titles({ text: "发布", tags: ["release"] }), ["发布标签"])
+    assert.deepEqual(await titles({ text: "发布", minConfidence: 0.5 }), ["发布标签"])
+    assert.ok(!(await titles({ text: "发布" })).includes("发布过期"))
+    assert.ok((await titles({ text: "发布", includeExpired: true })).includes("发布过期"))
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp rejects an invalid memory kind", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const result = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布", kinds: ["not-a-kind"] },
+    })
+    assert.equal(result.isError, true)
+    assert.match(textOf(result), /invalid enum value|invalid/i)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp memory_context forwards includeSensitive", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  await service.remember({
+    ownerId: "user-1",
+    kind: "preference",
+    title: "秘密偏好",
+    text: "只给本人看",
+    sensitivity: "secret",
+  })
+
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const withoutSecret = await client.callTool({
+      name: "memory_context",
+      arguments: { goal: "秘密偏好" },
+    })
+    assert.ok(!textOf(withoutSecret).includes("秘密偏好"))
+
+    const withSecret = await client.callTool({
+      name: "memory_context",
+      arguments: { goal: "秘密偏好", includeSensitive: true },
+    })
+    assert.ok(textOf(withSecret).includes("秘密偏好"))
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})

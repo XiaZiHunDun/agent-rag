@@ -12,6 +12,8 @@ import {
 import {
   createMemoryRecord,
   InMemoryProjectionCheckpointStore,
+  MAX_MEMORY_LIMIT,
+  MEMORY_KINDS,
   type MemoryHit,
   type MemoryRecord,
   type MemoryScopeRef,
@@ -62,6 +64,55 @@ export class AgentRagRequestError extends Error {
   }
 }
 
+const VALID_RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)
+
+/** Reject invalid recall filters instead of silently falling back to defaults. */
+function validateRecallRequest(request: RecallRequest): void {
+  if (request.limit !== undefined) {
+    if (
+      !Number.isInteger(request.limit) ||
+      request.limit < 1 ||
+      request.limit > MAX_MEMORY_LIMIT
+    ) {
+      throw new AgentRagRequestError(
+        `limit must be an integer between 1 and ${MAX_MEMORY_LIMIT}`,
+      )
+    }
+  }
+  if (request.minConfidence !== undefined) {
+    if (
+      typeof request.minConfidence !== "number" ||
+      !Number.isFinite(request.minConfidence) ||
+      request.minConfidence < 0 ||
+      request.minConfidence > 1
+    ) {
+      throw new AgentRagRequestError("minConfidence must be a number between 0 and 1")
+    }
+  }
+  if (request.kinds !== undefined) {
+    if (!Array.isArray(request.kinds)) {
+      throw new AgentRagRequestError("kinds must be an array of memory kinds")
+    }
+    for (const kind of request.kinds) {
+      if (typeof kind !== "string" || !VALID_RECALL_KINDS.has(kind)) {
+        throw new AgentRagRequestError(
+          `invalid kind: ${String(kind)} (expected one of ${[...VALID_RECALL_KINDS].join("|")})`,
+        )
+      }
+    }
+  }
+  if (request.tags !== undefined) {
+    if (!Array.isArray(request.tags) || request.tags.length === 0) {
+      throw new AgentRagRequestError("tags must be a non-empty array")
+    }
+    for (const tag of request.tags) {
+      if (typeof tag !== "string" || tag.trim().length === 0) {
+        throw new AgentRagRequestError("tags must contain non-empty strings")
+      }
+    }
+  }
+}
+
 function taskEventType(status: TaskReportInput["status"]): string {
   if (status === "failed") return "task.failed"
   if (status === "partial") return "task.partial"
@@ -103,6 +154,7 @@ export class AgentRagService {
   }
 
   async recall(request: RecallRequest): Promise<readonly MemoryHit[]> {
+    validateRecallRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     const scope: MemoryScopeRef = request.projectId
       ? { scope: "project", ownerId, projectId: request.projectId }

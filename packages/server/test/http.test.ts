@@ -172,3 +172,37 @@ test("rejects invalid requests and forgets only the target scope", async () => {
     await app.close()
   }
 })
+
+test("recall rejects invalid filters with HTTP 400", async () => {
+  const app = await startServer()
+  try {
+    const invalidFilters: Record<string, unknown>[] = [
+      { limit: 0 },
+      { limit: 51 },
+      { limit: 1.5 },
+      { limit: "ten" },
+      { minConfidence: -0.1 },
+      { minConfidence: 1.5 },
+      { kinds: ["not-a-kind"] },
+      { tags: [] },
+      { tags: [""] },
+    ]
+    for (const filters of invalidFilters) {
+      const response = await fetch(`${app.baseUrl}/v1/recall`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", text: "记忆", ...filters }),
+      })
+      assert.equal(response.status, 400, JSON.stringify(filters))
+    }
+
+    const valid = await fetch(`${app.baseUrl}/v1/recall`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerId: "user-1", text: "记忆", limit: 50, minConfidence: 0 }),
+    })
+    assert.equal(valid.status, 200)
+  } finally {
+    await app.close()
+  }
+})
