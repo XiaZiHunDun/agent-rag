@@ -3,11 +3,13 @@ import { parseArgs } from "node:util"
 import { AgentRagHttpClient, collectInjection } from "@agent-rag/client"
 import {
   MEMORY_KINDS,
+  MIN_CONTEXT_MAX_CHARS,
   isExpired,
   recordMatchesScope,
   type MemoryKind,
   type MemoryRecord,
   type MemoryScope,
+  type MemorySensitivity,
 } from "@agent-rag/core"
 import { createHttpServer } from "./http-server.ts"
 import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
@@ -102,7 +104,7 @@ mcp options:
 
 inject options:
   --goal <text>           Current task goal
-  --max-chars <n>         Context budget (default: 2500)
+  --max-chars <n>         Context budget (integer >= 200, default: 2500)
   --include-sensitive     Include sensitivity=secret records
 
 recall options:
@@ -803,6 +805,45 @@ function parseLimit(raw: string | undefined): number | undefined {
   return value
 }
 
+function parseMaxChars(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  const value = Number(trimmed)
+  if (!trimmed || !Number.isInteger(value) || value < MIN_CONTEXT_MAX_CHARS) {
+    throw new Error(
+      `invalid --max-chars: ${raw} (expected an integer >= ${MIN_CONTEXT_MAX_CHARS})`,
+    )
+  }
+  return value
+}
+
+function parseRememberKind(raw: string): MemoryKind {
+  const kind = raw.trim()
+  if (!RECALL_KINDS.has(kind as MemoryKind)) {
+    throw new Error(
+      `invalid --kind: ${raw} (expected one of ${[...RECALL_KINDS].join("|")})`,
+    )
+  }
+  return kind as MemoryKind
+}
+
+const REMEMBER_SENSITIVITIES: ReadonlySet<string> = new Set([
+  "normal",
+  "private",
+  "secret",
+])
+
+function parseRememberSensitivity(raw: string | undefined): MemorySensitivity | undefined {
+  if (raw === undefined) return undefined
+  const sensitivity = raw.trim()
+  if (!REMEMBER_SENSITIVITIES.has(sensitivity)) {
+    throw new Error(
+      `invalid --sensitivity: ${raw} (expected one of normal|private|secret)`,
+    )
+  }
+  return sensitivity as MemorySensitivity
+}
+
 async function commandRecall(values: CliValues, positionals: readonly string[]): Promise<void> {
   const ownerId = requireOwner(values)
   const kinds = parseRecallKinds(values.kind)
@@ -827,6 +868,7 @@ async function commandRecall(values: CliValues, positionals: readonly string[]):
 }
 
 async function commandInject(values: CliValues, positionals: readonly string[]): Promise<void> {
+  const maxChars = parseMaxChars(values["max-chars"])
   const ownerId = requireOwner(values)
   const stores = await loadStores(values)
   const projectId = await resolveProjectId(stores, values)
@@ -834,7 +876,7 @@ async function commandInject(values: CliValues, positionals: readonly string[]):
     ownerId,
     goal: values.goal ?? positionals.join(" "),
     ...(projectId === undefined ? {} : { projectId }),
-    ...(values["max-chars"] === undefined ? {} : { maxChars: Number(values["max-chars"]) }),
+    ...(maxChars === undefined ? {} : { maxChars }),
     ...(values["include-sensitive"] ? { includeSensitive: true } : {}),
   })
   if (result.text) console.log(result.text)
@@ -844,13 +886,15 @@ async function commandInject(values: CliValues, positionals: readonly string[]):
 }
 
 async function commandRemember(values: CliValues): Promise<void> {
-  const ownerId = requireOwner(values)
   // remember's --kind is parsed as a single string (repeated flags keep the
   // last value, as before); recall is the only command with an array.
-  const kind = Array.isArray(values.kind) ? values.kind.at(-1) : values.kind
+  const rawKind = Array.isArray(values.kind) ? values.kind.at(-1) : values.kind
+  const kind = rawKind === undefined ? undefined : parseRememberKind(rawKind)
+  const sensitivity = parseRememberSensitivity(values.sensitivity)
   if (!kind || !values.title || !values.text) {
     throw new Error("remember requires --kind, --title and --text")
   }
+  const ownerId = requireOwner(values)
   const stores = await loadStores(values)
   const projectId = await resolveProjectId(stores, values)
   const service = createService(stores, values, projectId)
@@ -862,13 +906,11 @@ async function commandRemember(values: CliValues): Promise<void> {
     ownerId,
     scope,
     ...(scope === "project" && projectId ? { projectId } : {}),
-    kind: kind as MemoryKind,
+    kind,
     title: values.title,
     text: values.text,
     ...(values.tag === undefined ? {} : { tags: values.tag }),
-    ...(values.sensitivity === undefined
-      ? {}
-      : { sensitivity: values.sensitivity as "normal" | "private" | "secret" }),
+    ...(sensitivity === undefined ? {} : { sensitivity }),
   })
   console.log(JSON.stringify(record, null, 2))
 }

@@ -142,7 +142,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 渲染规则：
 
 - 按 `scope` 分节；跨节按 `checksum/id` 去重；
-- 单条约 500 字符截断，总预算 `maxChars`（默认 2500）；
+- 单条约 500 字符截断，总预算 `maxChars`（默认 2500，必须是 >= 200 的整数）；
 - 输出一段可直接拼进 system prompt 的文本：
 
 ```text

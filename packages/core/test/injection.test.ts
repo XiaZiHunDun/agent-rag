@@ -3,6 +3,7 @@ import { test } from "node:test"
 import {
   buildMemoryContext,
   createMemoryRecord,
+  MIN_CONTEXT_MAX_CHARS,
   type MemoryHit,
   type MemoryRecord,
 } from "../src/index.ts"
@@ -96,4 +97,8 @@ test("single entries are clipped to the per-item limit", () => {
   assert.ok(entry)
   assert.ok(entry.text.length <= 500)
   assert.ok(entry.text.endsWith("…"))
+})
+
+test("exports the minimum context budget", () => {
+  assert.equal(MIN_CONTEXT_MAX_CHARS, 200)
 })

@@ -206,3 +206,69 @@ test("recall rejects invalid filters with HTTP 400", async () => {
     await app.close()
   }
 })
+
+test("context validates maxChars as an integer >= 200", async () => {
+  const app = await startServer()
+  try {
+    const invalidValues: unknown[] = [199, 0, -1, 200.5, "200", null]
+    for (const maxChars of invalidValues) {
+      const response = await fetch(`${app.baseUrl}/v1/context`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", goal: "release", maxChars }),
+      })
+      assert.equal(response.status, 400, JSON.stringify(maxChars))
+      const body = (await response.json()) as { error: string }
+      assert.match(body.error, /maxChars/)
+    }
+
+    const boundary = await fetch(`${app.baseUrl}/v1/context`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerId: "user-1", goal: "release", maxChars: 200 }),
+    })
+    assert.equal(boundary.status, 200)
+    const result = (await boundary.json()) as { text: string }
+    assert.equal(result.text, "")
+  } finally {
+    await app.close()
+  }
+})
+
+test("remember rejects invalid kind and sensitivity with HTTP 400", async () => {
+  const app = await startServer()
+  try {
+    const invalidWrites: Record<string, unknown>[] = [
+      { kind: "not-a-kind", title: "title", text: "text" },
+      { kind: "note", title: "title", text: "text", sensitivity: "top-secret" },
+    ]
+    for (const write of invalidWrites) {
+      const response = await fetch(`${app.baseUrl}/v1/remember`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", ...write }),
+      })
+      assert.equal(response.status, 400, JSON.stringify(write))
+      const body = (await response.json()) as { error: string }
+      assert.match(body.error, /invalid (kind|sensitivity)/)
+    }
+
+    const boundary = await fetch(`${app.baseUrl}/v1/remember`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        kind: "note",
+        title: "title",
+        text: "text",
+        sensitivity: "secret",
+      }),
+    })
+    assert.equal(boundary.status, 200)
+    const body = (await boundary.json()) as { record: { kind: string; sensitivity: string } }
+    assert.equal(body.record.kind, "note")
+    assert.equal(body.record.sensitivity, "secret")
+  } finally {
+    await app.close()
+  }
+})

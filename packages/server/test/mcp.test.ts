@@ -210,3 +210,81 @@ test("mcp memory_context forwards includeSensitive", async () => {
     await server.close()
   }
 })
+
+test("mcp memory_context enforces maxChars as an integer >= 200", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    for (const maxChars of [199, 0, -1, 200.5]) {
+      const result = await client.callTool({
+        name: "memory_context",
+        arguments: { goal: "release", maxChars },
+      })
+      assert.equal(result.isError, true, `maxChars ${maxChars} must be rejected`)
+      assert.match(textOf(result), /maxChars|too_small|expected int/i)
+    }
+
+    const boundary = await client.callTool({
+      name: "memory_context",
+      arguments: { goal: "release", maxChars: 200 },
+    })
+    assert.notEqual(boundary.isError, true)
+    assert.match(textOf(boundary), /no relevant memory/)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp memory_remember rejects invalid kind and sensitivity", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const invalidWrites: Record<string, unknown>[] = [
+      { kind: "not-a-kind", title: "title", text: "text" },
+      { kind: "note", title: "title", text: "text", sensitivity: "top-secret" },
+    ]
+    for (const args of invalidWrites) {
+      const result = await client.callTool({ name: "memory_remember", arguments: args })
+      assert.equal(result.isError, true, JSON.stringify(args))
+      assert.match(textOf(result), /invalid enum value|invalid/i)
+    }
+
+    const boundary = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "note",
+        title: "title",
+        text: "text",
+        sensitivity: "secret",
+      },
+    })
+    assert.notEqual(boundary.isError, true)
+    const record = JSON.parse(textOf(boundary)) as { kind: string; sensitivity: string }
+    assert.equal(record.kind, "note")
+    assert.equal(record.sensitivity, "secret")
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
