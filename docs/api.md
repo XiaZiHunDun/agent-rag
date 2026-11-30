@@ -250,9 +250,11 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 `byKind` / `bySource` 显式为 `true` 时才追加对应分组，显式 `false` 或省略均
 不返回（store 无法提供时以空对象表示）。
 
-`memory_recall` 的 `kinds` / `tags` 由 service 在 trim 后按首次出现顺序去重，
-空元素仍报错，CLI、HTTP、MCP 行为一致；`tags` 为 any-of，`minConfidence`、
-`includeSensitive`、`includeExpired` 与 `limit` 也下传到同一 service 召回逻辑。
+`memory_recall` 的 `kinds` 在 MCP 参数解析期逐项 trim 后按 `MemoryKind`
+枚举校验：非法值直接返回 `invalid kind`（`isError`），不会进入 service；
+通过校验的值再由 service 按首次出现顺序去重。`tags` 由 service 在 trim 后
+去重，空元素仍报错；`tags` 为 any-of，`minConfidence`、`includeSensitive`、
+`includeExpired` 与 `limit` 也下传到同一 service 召回逻辑。
 `memory_context` 的 `includeSensitive` 会同时作用于用户记忆与项目记忆的注入
 查询，`maxChars` 必须是 >= 200 的整数。`memory_remember` 的 `kind` 与
 `sensitivity` 同样在写入前校验，非法值直接报错；其 `tags` 也走与 recall 相同的
