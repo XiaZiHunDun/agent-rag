@@ -58,7 +58,7 @@ agent-rag 是**个人开发助手的长期记忆库**：
 | `projectId` | 仅 project scope 必填，且必须来自 `ProjectRegistry` 解析 |
 | `kind` | profile / preference / relationship / commitment / decision / convention / recipe / issue / task_summary / note |
 | `title` / `text` | 短标题（检索加权 3 倍）+ 规范化结论文本，禁止原文直灌 |
-| `facts` | 结构化槽位（string/number/boolean/null），供程序消费 |
+| `facts` | 结构化槽位（string/number/boolean/null）；字符串/数字/布尔值参与检索，`null` 跳过，键不参与检索 |
 | `tags` | 标签，参与检索 |
 | `source` | `{ kind, ref, version?, client?, excerpt? }`，client 记录由哪个助手贡献 |
 | `confidence` | 0..1，低置信记录不覆盖明确事实 |
@@ -126,7 +126,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 
 ### 召回
 
-- 纯文本 BM25（标题 3 倍权重、tags 参与、中文按单字 + 二元组、英文/数字按词）；
+- 纯文本 BM25（标题 3 倍权重、text/tags 与 facts 的值参与、中文按单字 + 二元组、英文/数字按词）；
 - 命中后再按 kind、tag、最低置信度、有效期、敏感级过滤；
 - 空查询返回作用域内最近记录（按 `updatedAt`）；
 - 默认 limit 10，上限 50；传入非整数、小于 1 或大于 50 时抛 `RangeError`，不再 floor/clamp。
@@ -176,7 +176,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 ## 11. 存储与演进
 
 - **本地单用户**：`JsonTextStore`（原子写、启动重建索引），`projects.json` 保存项目身份。
-- **共享/多用户**：`PostgresTextStore`（tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。
+- **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。
 - **后续**：SQLite FTS5 适配、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 
 `TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats）是存储可替换的边界。

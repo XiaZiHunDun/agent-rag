@@ -18,7 +18,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function record(id: string, title: string, text: string, kind: MemoryRecord["kind"] = "note") {
+function record(
+  id: string,
+  title: string,
+  text: string,
+  kind: MemoryRecord["kind"] = "note",
+  facts?: MemoryRecord["facts"],
+) {
   return createMemoryRecord({
     id,
     scope: "project",
@@ -27,6 +33,7 @@ function record(id: string, title: string, text: string, kind: MemoryRecord["kin
     kind,
     title,
     text,
+    ...(facts === undefined ? {} : { facts }),
     source: { kind: "manual", ref: `test:${id}` },
   })
 }
@@ -49,6 +56,28 @@ test("persists records and reloads the search index", async () => {
   })
   assert.equal(hits.length, 1)
   assert.equal(hits[0]?.record.id, "a")
+})
+
+test("reloads the facts index and retrieves string, number and boolean values", async () => {
+  const first = await JsonTextStore.open(file)
+  await first.upsert(
+    record("fact", "任务状态", "普通说明。", "note", {
+      status: "completed",
+      retries: 3,
+      cacheHit: true,
+      note: "已完成端口迁移",
+      ignored: null,
+    }),
+  )
+
+  const second = await JsonTextStore.open(file)
+  const scope = { scope: "project" as const, ownerId: "user-1", projectId: "proj-1" }
+  for (const query of ["completed", "3", "true", "已完成"]) {
+    const hits = await second.search({ scope, text: query, limit: 5 })
+    assert.equal(hits.length, 1, `expected a hit for fact value ${query}`)
+    assert.equal(hits[0]?.record.id, "fact")
+  }
+  assert.equal((await second.search({ scope, text: "ignored", limit: 5 })).length, 0)
 })
 
 test("deleteScope persists the removal", async () => {

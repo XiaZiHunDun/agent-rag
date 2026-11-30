@@ -16,7 +16,7 @@ import type {
   MemoryStoreStats,
   TextMemoryStore,
 } from "@agent-rag/core"
-import { tokenize } from "./text-index.ts"
+import { factValuesText, tokenize } from "./text-index.ts"
 
 /** Minimal SQL client contract; pg.Pool and PGlite both satisfy it. */
 export interface SqlClient {
@@ -81,7 +81,7 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
 }
 
 function searchTextOf(record: MemoryRecord): { text: string; tokens: string } {
-  const raw = `${record.title}\n${record.text}\n${(record.tags ?? []).join(" ")}`
+  const raw = `${record.title}\n${record.text}\n${factValuesText(record.facts)}\n${(record.tags ?? []).join(" ")}`
   return { text: raw, tokens: [...new Set(tokenize(raw))].join(" ") }
 }
 

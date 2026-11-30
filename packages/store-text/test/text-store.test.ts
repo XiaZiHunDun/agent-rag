@@ -16,6 +16,7 @@ function record(
     kind?: MemoryRecord["kind"]
     client?: string
     tags?: readonly string[]
+    facts?: MemoryRecord["facts"]
     sensitivity?: MemoryRecord["sensitivity"]
     confidence?: number
     validTo?: string
@@ -36,6 +37,7 @@ function record(
       ...(overrides.client === undefined ? {} : { client: overrides.client }),
     },
     ...(overrides.tags === undefined ? {} : { tags: overrides.tags }),
+    ...(overrides.facts === undefined ? {} : { facts: overrides.facts }),
     ...(overrides.sensitivity === undefined ? {} : { sensitivity: overrides.sensitivity }),
     ...(overrides.confidence === undefined ? {} : { confidence: overrides.confidence }),
     ...(overrides.validTo === undefined ? {} : { validTo: overrides.validTo }),
@@ -59,6 +61,29 @@ test("retrieves Chinese text inside the requested project only", async () => {
   const other = await store.search({ scope: p2, text: "端口", limit: 5 })
   assert.equal(other.length, 1)
   assert.equal(other[0]?.record.title, "端口配置")
+})
+
+test("retrieves string, number and boolean fact values but skips null", async () => {
+  const store = new InMemoryTextStore()
+  await store.upsert(
+    record(p1, {
+      title: "任务状态",
+      text: "普通说明。",
+      facts: {
+        status: "completed",
+        retries: 3,
+        cacheHit: true,
+        note: "已完成端口迁移",
+        ignored: null,
+      },
+    }),
+  )
+
+  for (const query of ["completed", "3", "true", "已完成"]) {
+    const hits = await store.search({ scope: p1, text: query, limit: 5 })
+    assert.equal(hits.length, 1, `expected a hit for fact value ${query}`)
+  }
+  assert.equal((await store.search({ scope: p1, text: "ignored", limit: 5 })).length, 0)
 })
 
 test("isolates user scope from project scope", async () => {

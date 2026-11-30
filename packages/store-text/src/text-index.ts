@@ -6,6 +6,8 @@
  * tsvector adapter can implement the same TextMemoryStore contract later.
  */
 
+import type { MemoryFacts } from "@agent-rag/core"
+
 const K1 = 1.2
 const B = 0.75
 const TITLE_WEIGHT = 3
@@ -29,6 +31,21 @@ export function tokenize(text: string): string[] {
   return tokens
 }
 
+/**
+ * Searchable text for structured facts: primitive values only, joined with
+ * spaces. `null` is skipped; keys are metadata and are not indexed.
+ */
+export function factValuesText(facts: MemoryFacts | undefined): string {
+  if (!facts) return ""
+  const values: string[] = []
+  for (const value of Object.values(facts)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      values.push(String(value))
+    }
+  }
+  return values.join(" ")
+}
+
 interface IndexedDoc {
   readonly terms: Map<string, number>
   readonly length: number
@@ -50,7 +67,10 @@ export class TextIndex {
     return this.docs.size
   }
 
-  add(id: string, fields: { title: string; text: string; tags?: readonly string[] }): void {
+  add(
+    id: string,
+    fields: { title: string; text: string; facts?: string; tags?: readonly string[] },
+  ): void {
     this.remove(id)
     const terms = new Map<string, number>()
     const addTokens = (text: string, weight: number): void => {
@@ -60,13 +80,15 @@ export class TextIndex {
     }
     addTokens(fields.title, TITLE_WEIGHT)
     addTokens(fields.text, 1)
+    addTokens(fields.facts ?? "", 1)
     for (const tag of fields.tags ?? []) addTokens(tag, 1)
 
     let length = 0
     for (const count of terms.values()) length += count
-    const normalizedText = `${fields.title}\n${fields.text}\n${(fields.tags ?? []).join(" ")}`
-      .normalize("NFKC")
-      .toLowerCase()
+    const normalizedText =
+      `${fields.title}\n${fields.text}\n${fields.facts ?? ""}\n${(fields.tags ?? []).join(" ")}`
+        .normalize("NFKC")
+        .toLowerCase()
 
     this.docs.set(id, { terms, length, normalizedText })
     this.totalLength += length
