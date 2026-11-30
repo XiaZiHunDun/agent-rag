@@ -79,8 +79,59 @@ test("respects the character budget and reports truncation", () => {
   })
 
   assert.equal(result.truncated, true)
-  assert.ok(result.usedChars <= 400)
-  assert.ok(result.text.length < 500)
+  assert.ok(result.usedChars <= 200)
+  assert.ok(result.text.length <= 200)
+})
+
+test("counts section headings and the closing tag against a small budget", () => {
+  const hits = Array.from({ length: 4 }, (_, index) =>
+    makeHit(
+      createMemoryRecord({
+        scope: "user",
+        ownerId: "user-1",
+        kind: "note",
+        title: `条目${index + 1}`,
+        text: "这是一段比较长的记忆内容用于占满预算".repeat(2),
+        source: { kind: "manual", ref: `manual:test:budget:${index + 1}` },
+      }),
+    ),
+  )
+  const result = buildMemoryContext({ user: hits, maxChars: 200 })
+
+  assert.equal(result.truncated, true)
+  assert.ok(result.entries.length < hits.length)
+  assert.ok(result.text.length <= 200)
+  assert.equal(result.usedChars, result.text.length)
+  assert.ok(result.text.endsWith("</agent-rag-memory>"))
+})
+
+test("keeps every entry when the budget is sufficient", () => {
+  const records = [
+    makeHit(profile),
+    makeHit(convention),
+    ...Array.from({ length: 2 }, (_, index) =>
+      makeHit(
+        createMemoryRecord({
+          scope: "project",
+          ownerId: "user-1",
+          projectId: "prj_1",
+          kind: "note",
+          title: `补充记录${index + 1}`,
+          text: "预算充足时这条记录应当完整保留。".repeat(3),
+          source: { kind: "manual", ref: `manual:test:roomy:${index + 1}` },
+        }),
+      ),
+    ),
+  ]
+  const measured = buildMemoryContext({ user: records })
+  assert.equal(measured.truncated, false)
+
+  const result = buildMemoryContext({ user: records, maxChars: measured.text.length })
+  assert.equal(result.truncated, false)
+  assert.equal(result.entries.length, records.length)
+  assert.equal(result.text.length, measured.text.length)
+  assert.ok(result.text.length >= 200)
+  assert.ok(result.text.endsWith("</agent-rag-memory>"))
 })
 
 test("single entries are clipped to the per-item limit", () => {
