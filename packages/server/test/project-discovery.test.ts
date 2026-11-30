@@ -59,6 +59,78 @@ test("enrichment leaves explicit remotes and non-repositories untouched", async 
   assert.equal(enriched.remoteUrl, undefined)
 })
 
+function makeService(projectRoots?: readonly string[]): AgentRagService {
+  return new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    ...(projectRoots === undefined ? {} : { projectRoots }),
+  })
+}
+
+test("discovers repositories inside configured project roots", async () => {
+  const root = join(dir, "roots")
+  const repo = join(root, "clone")
+  mkdirSync(root, { recursive: true })
+  makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
+
+  assert.equal(
+    await discoverGitRemote(repo, [root]),
+    "git@github.com:XiaZiHunDun/agent-rag.git",
+  )
+  const byPath = await makeService([root]).resolveProject({ localPath: repo })
+  assert.equal(byPath.remoteUrl, "git@github.com:XiaZiHunDun/agent-rag.git")
+  assert.ok(byPath.aliases.some((alias) => alias === "git:github.com/xiazihundun/agent-rag"))
+})
+
+test("treats repositories outside configured project roots as non-repositories", async () => {
+  const root = join(dir, "roots")
+  const outside = join(dir, "outside")
+  const prefixSibling = join(dir, "roots-other")
+  mkdirSync(root, { recursive: true })
+  makeRepo(outside, "git@github.com:XiaZiHunDun/agent-rag.git")
+  makeRepo(prefixSibling, "git@github.com:XiaZiHunDun/agent-rag.git")
+
+  assert.equal(await discoverGitRemote(outside, [root]), undefined)
+  assert.equal(await discoverGitRemote(prefixSibling, [root]), undefined)
+
+  const service = makeService([root])
+  const byPath = await service.resolveProject({ localPath: outside })
+  assert.equal(byPath.remoteUrl, undefined)
+  assert.ok(byPath.aliases.every((alias) => !alias.startsWith("git:")))
+
+  // Identity still resolves through the path alias instead of failing.
+  assert.equal(
+    byPath.projectId,
+    (await service.registry.resolve({ localPath: outside })).projectId,
+  )
+})
+
+test("treats a .git pointer that resolves outside configured roots as a non-repository", async () => {
+  const root = join(dir, "roots")
+  const repo = join(root, "clone")
+  const outsideGit = join(dir, "outside-git")
+  mkdirSync(repo, { recursive: true })
+  mkdirSync(outsideGit, { recursive: true })
+  writeFileSync(
+    join(outsideGit, "config"),
+    `[remote "origin"]\n\turl = git@github.com:XiaZiHunDun/agent-rag.git\n`,
+  )
+  writeFileSync(join(repo, ".git"), `gitdir: ${outsideGit}\n`)
+
+  assert.equal(await discoverGitRemote(repo, [root]), undefined)
+  const byPath = await makeService([root]).resolveProject({ localPath: repo })
+  assert.equal(byPath.remoteUrl, undefined)
+})
+
+test("keeps git discovery when no project roots are configured", async () => {
+  const repo = join(dir, "clone")
+  makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
+
+  const byPath = await makeService().resolveProject({ localPath: repo })
+  assert.equal(byPath.remoteUrl, "git@github.com:XiaZiHunDun/agent-rag.git")
+})
+
 test("supports git worktree pointer files", async () => {
   const commonGit = join(dir, "main", ".git")
   mkdirSync(commonGit, { recursive: true })

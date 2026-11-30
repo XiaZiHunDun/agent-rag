@@ -41,6 +41,11 @@ export interface AgentRagServiceOptions {
   readonly defaultClient?: string
   /** Project used when a report does not pass projectId/project. */
   readonly defaultProjectId?: string
+  /**
+   * Restrict local `.git` discovery to these directories. When omitted,
+   * discovery keeps the historical unrestricted behavior.
+   */
+  readonly projectRoots?: readonly string[]
   readonly clock?: () => string
 }
 
@@ -211,6 +216,7 @@ export class AgentRagService {
   private readonly defaultOwnerId?: string
   private readonly defaultClient: string
   private readonly defaultProjectId?: string
+  private readonly projectRoots?: readonly string[]
   private readonly clock: () => string
 
   constructor(options: AgentRagServiceOptions) {
@@ -219,6 +225,7 @@ export class AgentRagService {
     this.defaultOwnerId = options.defaultOwnerId
     this.defaultClient = options.defaultClient ?? "api"
     this.defaultProjectId = options.defaultProjectId
+    this.projectRoots = options.projectRoots
     this.clock = options.clock ?? (() => new Date().toISOString())
     this.client = new AgentRagClient({
       store: options.store,
@@ -346,7 +353,9 @@ export class AgentRagService {
   }
 
   async resolveProject(locator: ProjectLocator): Promise<ProjectIdentity> {
-    return this.registry.resolve(await enrichProjectLocator(locator))
+    return this.registry.resolve(
+      await enrichProjectLocator(locator, this.projectRoots),
+    )
   }
 
   async listProjects(): Promise<readonly ProjectIdentity[]> {
