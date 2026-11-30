@@ -1,5 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
@@ -139,4 +146,86 @@ test("stats count records by kind and source after reload", async () => {
   assert.equal(stats.total, 3)
   assert.deepEqual(stats.byKind, { note: 1, decision: 2 })
   assert.deepEqual(stats.bySource, { unknown: 3 })
+})
+
+test("two instances opened on the same file keep each other's writes", async () => {
+  const first = await JsonTextStore.open(file)
+  const second = await JsonTextStore.open(file)
+
+  await first.upsert(record("a", "A", "alpha"))
+  await second.upsert(record("b", "B", "beta"))
+
+  const reopened = await JsonTextStore.open(file)
+  assert.deepEqual(
+    (await reopened.listAll()).map((item) => item.id),
+    ["a", "b"],
+  )
+  assert.deepEqual(
+    (await second.listAll()).map((item) => item.id),
+    ["a", "b"],
+  )
+})
+
+test("concurrent upsert and delete do not overwrite each other", async () => {
+  const seed = await JsonTextStore.open(file)
+  await seed.upsertMany([record("a", "A", "alpha"), record("b", "B", "beta")])
+
+  const first = await JsonTextStore.open(file)
+  const second = await JsonTextStore.open(file)
+  await Promise.all([
+    first.upsert(record("c", "C", "gamma")),
+    second.delete("a"),
+  ])
+
+  const reopened = await JsonTextStore.open(file)
+  assert.deepEqual(
+    (await reopened.listAll()).map((item) => item.id),
+    ["b", "c"],
+  )
+  assert.equal(await reopened.get("a"), null)
+})
+
+test("removes the lock file after every write operation", async () => {
+  const lockFile = `${file}.lock`
+  const store = await JsonTextStore.open(file)
+
+  await store.upsert(record("a", "A", "alpha"))
+  assert.equal(existsSync(lockFile), false)
+
+  await store.upsertMany([record("b", "B", "beta"), record("c", "C", "gamma")])
+  assert.equal(existsSync(lockFile), false)
+
+  await store.delete("b")
+  assert.equal(existsSync(lockFile), false)
+
+  assert.equal(
+    await store.deleteScope({ scope: "project", ownerId: "user-1", projectId: "proj-1" }),
+    2,
+  )
+  assert.equal(existsSync(lockFile), false)
+})
+
+test("reclaims a stale lock left by a crashed writer", async () => {
+  const lockFile = `${file}.lock`
+  writeFileSync(
+    lockFile,
+    `${JSON.stringify({
+      pid: 999999,
+      token: "stale-token",
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+    })}\n`,
+  )
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(lockFile, old, old)
+
+  const store = await JsonTextStore.open(file, {
+    lock: { retryMs: 5, timeoutMs: 2_000, staleMs: 100 },
+  })
+  await store.upsert(record("a", "A", "alpha"))
+
+  assert.equal(existsSync(lockFile), false)
+  assert.deepEqual(
+    (await (await JsonTextStore.open(file)).listAll()).map((item) => item.id),
+    ["a"],
+  )
 })
