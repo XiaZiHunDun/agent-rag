@@ -221,8 +221,9 @@ checkpoint 不前进，同一批事件可重放；稳定 `stableMemoryId` 保证
 注意这是物理删除，不保留墓碑，无法通过检索恢复（只能靠清理前的导出）。
 
 **导出 / 导入**：`export` 导出全部记录（含 `secret` 与已过期），按 `id` 排序写成 JSONL，
-目标文件存在时需 `--force`；`import` 先整文件解析校验，任一非法行则整批不写入，
-通过后按 `id` 幂等 upsert，后出现的同 `id` 行覆盖先出现的。导入不按当前 `--owner`
+目标文件存在时需 `--force`；`import` 先整文件解析校验，任一非法行则整批不写入；
+写入前再按 `id` 比对目标库的 `checksum`，相同则跳过，不同则视为冲突并默认整批
+不写入（`--force` 才覆盖），文件内后出现的同 `id` 行覆盖先出现的。导入不按当前 `--owner`
 校验归属，也不改写记录里的 `ownerId` / `projectId`，因此会影响备份中涉及的每一个
 scope；它不经过 projector，不推进 checkpoint，也不触发 `supersedes` 的旧记录关闭，
 记录里的 `validTo` 原样保留。
@@ -252,7 +253,8 @@ agent-rag purge --expired
 agent-rag purge --expired --yes
 ```
 
-8. 如需留档或迁移，在清理前导出；需要回滚时按 `id` 幂等导入（已过期记录导入后
+8. 如需留档或迁移，在清理前导出；需要回滚时按 `id` + `checksum` 导入（相同
+   checksum 跳过，冲突默认整批不写入，确认覆盖需 `--force`；已过期记录导入后
    仍然不会被召回，因为 `validTo` 原样保留）：
 
 ```bash
