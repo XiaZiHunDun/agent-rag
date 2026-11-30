@@ -12,6 +12,8 @@ const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
 function runCli(...args: readonly string[]) {
   return spawnSync(process.execPath, ["--experimental-strip-types", cliPath, ...args], {
     encoding: "utf8",
+    // Pin the timezone so pure-date local-day semantics are deterministic.
+    env: { ...process.env, TZ: "Asia/Shanghai" },
   })
 }
 
@@ -111,6 +113,49 @@ function seedTimed(dir: string, dataDir: string): TimedSeed {
   const imported = runCli("import", "--data-dir", dataDir, "--in", seedFile)
   assert.equal(imported.status, 0, imported.stderr)
   return { oldUser, midProject, newUser }
+}
+
+interface LocalDaySeed {
+  readonly prevDayLast: MemoryRecord
+  readonly dayStart: MemoryRecord
+  readonly dayNoon: MemoryRecord
+  readonly dayEnd: MemoryRecord
+  readonly nextStart: MemoryRecord
+}
+
+/**
+ * Seed records around local 2026-02-01 in Asia/Shanghai (UTC+8).
+ * UTC instants are chosen so the local-day boundaries are exact.
+ */
+function seedLocalDay(dir: string, dataDir: string): LocalDaySeed {
+  const make = (id: string, title: string, createdAt: string): MemoryRecord =>
+    createMemoryRecord({
+      id,
+      scope: "user",
+      ownerId: "user-1",
+      kind: "note",
+      title,
+      text: `${title} note`,
+      source: { kind: "manual", ref: "seed", client: "wfxm" },
+      createdAt,
+    })
+  const prevDayLast = make("mem-local-prev-last", "prev day last", "2026-01-31T15:59:59.999Z")
+  const dayStart = make("mem-local-day-start", "day start", "2026-01-31T16:00:00.000Z")
+  const dayNoon = make("mem-local-day-noon", "day noon", "2026-02-01T04:00:00.000Z")
+  const dayEnd = make("mem-local-day-end", "day end", "2026-02-01T15:59:59.999Z")
+  const nextStart = make("mem-local-next-start", "next day start", "2026-02-01T16:00:00.000Z")
+
+  const seedFile = join(dir, "local-day-seed.jsonl")
+  writeFileSync(
+    seedFile,
+    `${[prevDayLast, dayStart, dayNoon, dayEnd, nextStart]
+      .map((record) => JSON.stringify(record))
+      .join("\n")}\n`,
+    "utf8",
+  )
+  const imported = runCli("import", "--data-dir", dataDir, "--in", seedFile)
+  assert.equal(imported.status, 0, imported.stderr)
+  return { prevDayLast, dayStart, dayNoon, dayEnd, nextStart }
 }
 
 function exportIds(dataDir: string, out: string, args: readonly string[]): string[] {
@@ -256,6 +301,77 @@ test("export rejects invalid scope, invalid time and since later than until", ()
       assert.notEqual(result.status, 0, `${name} should fail`)
       assert.match(result.stderr, message)
       assert.equal(existsSync(out), false, `${name} must not create the output file`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export --until <pure date> includes the local day's noon and excludes next midnight", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-until-day-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { prevDayLast, dayStart, dayNoon, dayEnd, nextStart } = seedLocalDay(dir, dataDir)
+    const ids = exportIds(dataDir, join(dir, "until.jsonl"), ["--until", "2026-02-01"])
+
+    assert.deepEqual(
+      ids.sort(),
+      [prevDayLast.id, dayStart.id, dayNoon.id, dayEnd.id].sort(),
+      "--until 2026-02-01 must include the whole local day and the previous day",
+    )
+    assert.ok(ids.includes(dayNoon.id), "noon on the same local day must be included")
+    assert.ok(!ids.includes(nextStart.id), "next local midnight must be excluded")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export --since <pure date> includes the whole local day from midnight", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-since-day-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { prevDayLast, dayStart, dayNoon, dayEnd, nextStart } = seedLocalDay(dir, dataDir)
+
+    const bounded = exportIds(dataDir, join(dir, "bounded.jsonl"), [
+      "--since",
+      "2026-02-01",
+      "--until",
+      "2026-02-01",
+    ])
+    assert.deepEqual(
+      bounded.sort(),
+      [dayStart.id, dayNoon.id, dayEnd.id].sort(),
+      "a pure-date range must cover local 00:00:00.000 through 23:59:59.999",
+    )
+    assert.ok(!bounded.includes(prevDayLast.id), "previous local day must be excluded")
+
+    const sinceOnly = exportIds(dataDir, join(dir, "since.jsonl"), ["--since", "2026-02-01"])
+    assert.deepEqual(
+      sinceOnly.sort(),
+      [dayStart.id, dayNoon.id, dayEnd.id, nextStart.id].sort(),
+      "--since 2026-02-01 must start at local midnight, not UTC midnight",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export rejects invalid calendar dates in pure-date form", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-bad-date-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedLocalDay(dir, dataDir)
+    const cases = ["2026-02-30", "2026-13-01", "2026-00-10", "2026-01-00", "2026-04-31", "2025-02-29"]
+
+    for (const value of cases) {
+      for (const flag of ["--since", "--until"] as const) {
+        const out = join(dir, `${value}-${flag.slice(2)}.jsonl`)
+        const result = runCli("export", "--data-dir", dataDir, "--out", out, flag, value)
+        assert.notEqual(result.status, 0, `${flag} ${value} should fail`)
+        assert.match(result.stderr, new RegExp(`invalid ${flag}`))
+        assert.match(result.stderr, /not a valid calendar date/)
+        assert.equal(existsSync(out), false, `${flag} ${value} must not create the output file`)
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
