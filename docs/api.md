@@ -34,9 +34,11 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
 { "remoteUrl": "git@github.com:owner/repo.git", "localPath": "/path/to/repo", "name": "repo" }
 ```
 
-三个字段至少一个；只给 `localPath` 时服务端会读取 `.git/config` 的 origin。`remoteUrl` 不是可解析的 URL（含 `%zz`、`%E0%A4%A` 等畸形百分号编码）时返回 `400`。
+三个字段至少一个；只给 `localPath` 且配置了 `--project-root` 时服务端才会读取 `.git/config` 的 origin。`remoteUrl` 不是可解析的 URL（含 `%zz`、`%E0%A4%A` 等畸形百分号编码）时返回 `400`。
 
-`serve` 可用可重复的 `--project-root <dir>` 限制 `.git` 发现范围（对应 service 选项 `projectRoots`）。配置后，只有当 `localPath` 的 realpath 位于某个根目录内（按路径分隔符判断前缀，而非裸字符串前缀）时才读取 `.git`；解析出的 gitdir 与 config 的 realpath 也必须位于根内。任一路径越界都按「非仓库」处理：不读取该文件、不补 `remoteUrl`，请求仍按 `localPath` 的 path 别名正常解析为 `projectId`，不会返回 `400`。未配置 `projectRoots` 时保持原有行为，`serve` 启动时会打印一行警告。
+`serve` 与 `mcp` 均可用可重复的 `--project-root <dir>` 限制 `.git` 发现范围（对应 service 选项 `projectRoots`）。配置后，只有当 `localPath` 的 realpath 位于某个根目录内（按路径分隔符判断前缀，而非裸字符串前缀）时才读取 `.git`；解析出的 gitdir 与 config 的 realpath 也必须位于根内。任一路径越界都按「非仓库」处理：不读取该文件、不补 `remoteUrl`，请求仍按 `localPath` 的 path 别名正常解析为 `projectId`，不会返回 `400`。
+
+未配置 `projectRoots` 时一律不做本地 `.git` 发现（等价空允许列表）：只传 `localPath` 时仍按 path 别名解析为 `projectId`，不会返回 `400`；`serve` 与本地 `mcp` 启动时会打印一行警告：「未配置 --project-root，项目解析不做 .git 发现」。CLI 的 `resolve` 等直接调用 `enrichProjectLocator` 的本地命令不受此默认限制。
 
 ```json
 {
@@ -371,11 +373,12 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 `--data-dir <dir>`、`--store json|memory`、`--owner <id>` 等；本地默认读写
 `~/.agent-rag/`（可用 `AGENT_RAG_HOME` 覆盖）。
 
-`serve` 额外支持可重复的 `--project-root <dir>`：只对 realpath 位于这些根目录内的 `localPath` 做 `.git` 发现，且 gitdir/config 的 realpath 也必须在根内；越界按非仓库处理，不会返回 `400`。未配置时保持原有行为，启动时打印一行警告。
+`serve` 与 `mcp` 支持可重复的 `--project-root <dir>`：只对 realpath 位于这些根目录内的 `localPath` 做 `.git` 发现，且 gitdir/config 的 realpath 也必须在根内；越界按非仓库处理，不会返回 `400`。未配置时一律不做本地 `.git` 发现（等价空允许列表），仍按 path 别名解析，启动时打印一行警告。CLI 的 `resolve` 等直接调用 `enrichProjectLocator` 的本地命令保持不受限。
 
 | 命令 | 说明 |
 | --- | --- |
 | `serve [--host <host>] [--port <port>] [--token <token>] [--project-root <dir> ...]` | 启动 HTTP API；`--project-root` 限制本地 `.git` 发现范围（可重复） |
+| `mcp [--remote <url>] [--token <token>] [--project <path>] [--project-root <dir> ...]` | 运行 MCP stdio 服务；`--project-root` 限制本地 `.git` 发现范围（可重复） |
 | `version [--json]` | 打印版本号 |
 | `resolve` | 把仓库路径 / git remote 解析为稳定 `projectId` |
 | `remember` | 写入一条记忆 |

@@ -4,8 +4,8 @@ import type { ProjectLocator } from "@agent-rag/core"
 
 export interface ProjectDiscoveryOptions {
   /**
-   * Directories that may contain repositories. When configured, `.git`
-   * discovery is limited to paths whose realpath stays below one of them.
+   * Directories that may contain repositories. When omitted, discovery is
+   * unrestricted; an empty array forbids discovery entirely.
    */
   readonly projectRoots?: readonly string[]
 }
@@ -13,12 +13,17 @@ export interface ProjectDiscoveryOptions {
 /** Accept either a roots array or a full options object. */
 export type ProjectRootsInput = readonly string[] | ProjectDiscoveryOptions
 
+/**
+ * An omitted input means "no restriction"; an explicitly empty (or
+ * all-blank) array is a real allow list with no entries and must not be
+ * collapsed back to the unrestricted case.
+ */
 function projectRootsOf(input: ProjectRootsInput | undefined): readonly string[] | undefined {
   const raw = Array.isArray(input)
     ? (input as readonly string[])
     : (input as ProjectDiscoveryOptions | undefined)?.projectRoots
-  const roots = raw?.map((root) => root.trim()).filter(Boolean)
-  return roots && roots.length > 0 ? roots : undefined
+  if (raw === undefined) return undefined
+  return raw.map((root) => root.trim()).filter(Boolean)
 }
 
 async function realpathOrNull(path: string): Promise<string | null> {
@@ -78,13 +83,18 @@ async function configOf(gitDir: string): Promise<string> {
  * When `projectRoots` is configured, the local path, the git dir and the
  * config file must all resolve (via realpath) inside one of those roots.
  * Anything outside is treated as a non-repository and is never read.
+ *
+ * The second argument distinguishes omission from an empty allow list:
+ * `undefined` leaves discovery unrestricted, while `[]` (or an options object
+ * with `projectRoots: []`) forbids it entirely.
  */
 export async function discoverGitRemote(
   localPath: string,
   rootsInput?: ProjectRootsInput,
 ): Promise<string | undefined> {
   const configuredRoots = projectRootsOf(rootsInput)
-  const roots = configuredRoots ? await realProjectRoots(configuredRoots) : undefined
+  const roots =
+    configuredRoots === undefined ? undefined : await realProjectRoots(configuredRoots)
 
   let base = resolvePath(localPath)
   if (roots) {

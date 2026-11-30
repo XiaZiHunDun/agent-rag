@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { AgentRagHttpClient } from "@agent-rag/client"
 import { InMemoryProjectRegistry } from "@agent-rag/core"
@@ -296,6 +299,39 @@ test("resolve rejects remoteUrls with malformed percent-encoding as HTTP 400", a
     }
   } finally {
     await app.close()
+  }
+})
+
+test("HTTP resolve without project roots does not infer remoteUrl from localPath", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-http-git-"))
+  const app = await startServer()
+  try {
+    const repo = join(dir, "clone")
+    mkdirSync(join(repo, ".git"), { recursive: true })
+    writeFileSync(
+      join(repo, ".git", "config"),
+      `[remote "origin"]\n\turl = git@github.com:XiaZiHunDun/agent-rag.git\n`,
+    )
+
+    const response = await fetch(`${app.baseUrl}/v1/projects/resolve`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ localPath: repo }),
+    })
+    assert.equal(response.status, 200)
+    const body = (await response.json()) as {
+      project: { projectId: string; remoteUrl?: string; aliases: string[] }
+    }
+    assert.equal(body.project.remoteUrl, undefined)
+    assert.ok(body.project.aliases.every((alias) => !alias.startsWith("git:")))
+    // The path alone still resolves to a stable identity; no 400.
+    assert.equal(
+      body.project.projectId,
+      (await app.service.registry.resolve({ localPath: repo })).projectId,
+    )
+  } finally {
+    await app.close()
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
