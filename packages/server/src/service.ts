@@ -42,8 +42,9 @@ export interface AgentRagServiceOptions {
   /** Project used when a report does not pass projectId/project. */
   readonly defaultProjectId?: string
   /**
-   * Restrict local `.git` discovery to these directories. When omitted,
-   * discovery keeps the historical unrestricted behavior.
+   * Directories that may be searched for `.git`. When omitted (or empty),
+   * local `.git` discovery is disabled entirely: a path-only locator still
+   * resolves through its path alias, but no `remoteUrl` is inferred.
    */
   readonly projectRoots?: readonly string[]
   readonly clock?: () => string
@@ -415,7 +416,9 @@ export class AgentRagService {
 
   async resolveProject(locator: ProjectLocator): Promise<ProjectIdentity> {
     return this.registry.resolve(
-      await enrichProjectLocator(locator, this.projectRoots),
+      // No configured roots means an empty allow list: never inspect `.git`.
+      // The path alias still resolves the identity, so this is not an error.
+      await enrichProjectLocator(locator, this.projectRoots ?? []),
     )
   }
 

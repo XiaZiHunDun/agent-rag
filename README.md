@@ -177,7 +177,7 @@ agent-rag import --in ~/agent-rag-backup.jsonl
 ## 多端共建数据
 
 1. 用户在各助手里配置同一个 `--owner user_me`。
-2. 各助手用当前仓库的路径或 git remote 调用 `project_resolve`；服务端会自动读取本地 `.git/config` 的 origin，把不同 clone 归一到同一个 `projectId`。
+2. 各助手用当前仓库的路径或 git remote 调用 `project_resolve`；配置 `--project-root` 后，服务端才会读取本地 `.git/config` 的 origin，把不同 clone 归一到同一个 `projectId`。未配置时只按 path 别名解析，不再做 `.git` 发现。
 3. 任务结束调用 `memory_report_task`，项目知识进入 project scope；会话结束调用 `memory_report_session`，画像与偏好进入 user scope。
 4. 任一助手在会话开始时调用 `memory_context`，即可拿到其他助手沉淀的用户与项目记忆。
 

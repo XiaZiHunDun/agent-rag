@@ -22,6 +22,9 @@ import { openStores, type OpenedStores, type StoreKind } from "./store-factory.t
 
 const VERSION = "0.1.0"
 
+const NO_PROJECT_ROOT_WARNING =
+  "[agent-rag] warning: 未配置 --project-root，项目解析不做 .git 发现"
+
 interface CliValues {
   readonly "data-dir"?: string
   readonly store?: string
@@ -105,13 +108,16 @@ serve options:
   --token <token>         Require Authorization: Bearer <token> (or AGENT_RAG_TOKEN)
   --project-root <dir>    Only discover .git for localPaths inside this
                           directory; repeat for multiple roots. When omitted,
-                          discovery is unrestricted (startup warning).
+                          project resolution does not discover .git.
 
 mcp options:
   --remote <url>          Use a shared agent-rag server instead of a local store
                           (or AGENT_RAG_REMOTE, e.g. http://127.0.0.1:8787)
   --token <token>         Token for the shared server (or AGENT_RAG_TOKEN)
   --project <path>        Resolved remotely to a projectId on the shared server
+  --project-root <dir>    Only discover .git for localPaths inside this
+                          directory; repeat for multiple roots. When omitted,
+                          project resolution does not discover .git.
 
 inject options:
   --goal <text>           Current task goal
@@ -245,8 +251,11 @@ async function loadStores(values: CliValues): Promise<OpenedStores> {
 }
 
 function parseProjectRoots(values: CliValues): readonly string[] | undefined {
-  const roots = values["project-root"]?.map((root) => root.trim()).filter(Boolean)
-  return roots && roots.length > 0 ? roots : undefined
+  const raw = values["project-root"]
+  if (raw === undefined) return undefined
+  // Keep an explicitly empty list: it means "no root is allowed", which is
+  // different from the option being absent.
+  return raw.map((root) => root.trim()).filter(Boolean)
 }
 
 async function resolveProjectId(
@@ -311,9 +320,7 @@ async function commandServe(values: CliValues): Promise<void> {
   if (stores.memoryFile) console.log(`memory: ${stores.memoryFile}`)
   if (projectId) console.log(`default project: ${projectId}`)
   if (!projectRoots) {
-    console.warn(
-      "[agent-rag] warning: no --project-root configured; local .git discovery is unrestricted",
-    )
+    console.warn(NO_PROJECT_ROOT_WARNING)
   }
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -327,6 +334,7 @@ async function commandMcp(values: CliValues): Promise<void> {
   const ownerId = requireOwner(values)
   const clientName = values.client ?? process.env["AGENT_RAG_CLIENT"] ?? "mcp"
   const remote = values.remote ?? process.env["AGENT_RAG_REMOTE"]
+  const projectRoots = parseProjectRoots(values)
 
   if (remote) {
     const token = resolveToken(values)
@@ -339,7 +347,7 @@ async function commandMcp(values: CliValues): Promise<void> {
     let projectId = values["project-id"]
     const localPath = values.project ?? values.path
     if (projectId === undefined && localPath !== undefined) {
-      const locator = await enrichProjectLocator({ localPath })
+      const locator = await enrichProjectLocator({ localPath }, projectRoots)
       projectId = (await http.resolveProject(locator)).projectId
     }
     console.error(
@@ -356,12 +364,15 @@ async function commandMcp(values: CliValues): Promise<void> {
   }
 
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
-  const service = createService(stores, values, projectId)
+  const projectId = await resolveProjectId(stores, values, projectRoots)
+  const service = createService(stores, values, projectId, projectRoots)
   // MCP uses stdout for the protocol; logs must go to stderr.
   console.error(
     `[agent-rag] mcp ready owner=${ownerId}${projectId ? ` project=${projectId}` : ""}`,
   )
+  if (!projectRoots) {
+    console.error(NO_PROJECT_ROOT_WARNING)
+  }
   await runMcpServer({
     service,
     defaultOwnerId: ownerId,

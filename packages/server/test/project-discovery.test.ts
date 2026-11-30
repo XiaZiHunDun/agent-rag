@@ -37,11 +37,7 @@ test("resolves a path-only locator to the same project as its remote", async () 
   const repo = join(dir, "clone")
   makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
 
-  const service = new AgentRagService({
-    store: new InMemoryTextStore(),
-    registry: new InMemoryProjectRegistry(),
-    defaultOwnerId: "user-1",
-  })
+  const service = makeService([dir])
   const byPath = await service.resolveProject({ localPath: repo })
   const byRemote = await service.resolveProject({
     remoteUrl: "https://github.com/xiazihundun/agent-rag",
@@ -123,12 +119,41 @@ test("treats a .git pointer that resolves outside configured roots as a non-repo
   assert.equal(byPath.remoteUrl, undefined)
 })
 
-test("keeps git discovery when no project roots are configured", async () => {
+test("keeps unrestricted discovery when discoverGitRemote gets no roots", async () => {
   const repo = join(dir, "clone")
   makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
 
-  const byPath = await makeService().resolveProject({ localPath: repo })
-  assert.equal(byPath.remoteUrl, "git@github.com:XiaZiHunDun/agent-rag.git")
+  assert.equal(
+    await discoverGitRemote(repo),
+    "git@github.com:XiaZiHunDun/agent-rag.git",
+  )
+})
+
+test("a service without project roots never discovers .git", async () => {
+  const repo = join(dir, "clone")
+  makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
+
+  const service = makeService()
+  const byPath = await service.resolveProject({ localPath: repo })
+  assert.equal(byPath.remoteUrl, undefined)
+  assert.ok(byPath.aliases.every((alias) => !alias.startsWith("git:")))
+  // Identity still resolves through the path alias instead of failing.
+  assert.equal(
+    byPath.projectId,
+    (await service.registry.resolve({ localPath: repo })).projectId,
+  )
+})
+
+test("an empty project roots array forbids git discovery", async () => {
+  const repo = join(dir, "clone")
+  makeRepo(repo, "git@github.com:XiaZiHunDun/agent-rag.git")
+
+  assert.equal(await discoverGitRemote(repo, []), undefined)
+  assert.equal(await discoverGitRemote(repo, { projectRoots: [] }), undefined)
+
+  const byPath = await makeService([]).resolveProject({ localPath: repo })
+  assert.equal(byPath.remoteUrl, undefined)
+  assert.ok(byPath.aliases.every((alias) => !alias.startsWith("git:")))
 })
 
 test("supports git worktree pointer files", async () => {
