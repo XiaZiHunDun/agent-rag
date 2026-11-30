@@ -47,6 +47,9 @@ const context = await client.inject({
 const systemPrompt = context.text ? `${context.text}\n\n${basePrompt}` : basePrompt
 ```
 
+> WFXM 自 Phase 8 起也支持 HTTP 共享模式（与 dsh-wfxm 共用同一 `serve`）：见
+> [integrations/wfxm/http-memory.md](../integrations/wfxm/http-memory.md)。
+
 ## 2. MCP（dsh-wfxm、IDE Agent）
 
 启动 MCP server（每个助手进程一个，或多个助手共用一个服务时改用 HTTP）：
