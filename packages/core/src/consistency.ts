@@ -22,6 +22,7 @@ export async function retireSupersededRecords(
 
   const now = options.now ?? record.createdAt
   const validTo = record.validFrom ?? now
+  const validToMs = Date.parse(validTo)
   const retired: string[] = []
 
   for (const id of targets) {
@@ -38,8 +39,12 @@ export async function retireSupersededRecords(
       ])
     }
     // Already retired, or never valid before the replacement.
-    if (previous.validFrom !== undefined && previous.validFrom >= validTo) continue
-    if (previous.validTo !== undefined && previous.validTo <= validTo) continue
+    if (previous.validFrom !== undefined && Date.parse(previous.validFrom) >= validToMs) {
+      continue
+    }
+    if (previous.validTo !== undefined && Date.parse(previous.validTo) <= validToMs) {
+      continue
+    }
 
     await store.upsert({ ...previous, validTo, updatedAt: now })
     retired.push(id)
