@@ -47,6 +47,7 @@ WFXM 启动日志应出现：
 ## 注意
 
 - 两侧 owner 必须一致；不同 owner 的记录互不可见。
+- WFXM 是单 owner 模型：内部微信 openid / demo 用户名都会映射到 `BUTLER_V5_OWNER_ID`，不会为每个微信用户建独立 owner。
 - 本项目只使用现有 HTTP 协议（`/v1/context|recall|remember|tasks/report|sessions/report|projects/resolve`），不修改 agent-rag 存储与 schema。
 - 历史本地 JSON 不会自动迁移；需要时用 `agent-rag import` 一次性导入。
 - 微信网关若同时服务多个工作区，当前 `_PROJECT_PATH` 是单值配置；多项目动态解析留待后续。
