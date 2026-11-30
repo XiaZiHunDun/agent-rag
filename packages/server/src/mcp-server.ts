@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
 import {
   MEMORY_KINDS,
+  MIN_CONTEXT_MAX_CHARS,
   type MemoryFacts,
   type MemoryHit,
   type MemoryRecord,
@@ -96,7 +97,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         goal: z.string().optional().describe("Current task goal or user request"),
         files: z.array(z.string()).optional().describe("Relevant or changed file paths"),
         projectId: z.string().optional().describe("Project id; defaults to the server project"),
-        maxChars: z.number().int().positive().optional().describe("Character budget"),
+        maxChars: z
+          .number()
+          .int()
+          .min(MIN_CONTEXT_MAX_CHARS)
+          .optional()
+          .describe(`Character budget; integer >= ${MIN_CONTEXT_MAX_CHARS}`),
         includeSensitive: z
           .boolean()
           .optional()

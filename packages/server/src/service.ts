@@ -14,6 +14,7 @@ import {
   InMemoryProjectionCheckpointStore,
   MAX_MEMORY_LIMIT,
   MEMORY_KINDS,
+  MIN_CONTEXT_MAX_CHARS,
   type MemoryHit,
   type MemoryRecord,
   type MemoryScopeRef,
@@ -65,6 +66,39 @@ export class AgentRagRequestError extends Error {
 }
 
 const VALID_RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)
+const VALID_SENSITIVITIES: ReadonlySet<string> = new Set(["normal", "private", "secret"])
+
+/** Reject a non-integer or too-small context budget instead of clamping it. */
+function validateInjectionRequest(request: ServiceInjectionRequest): void {
+  if (request.maxChars === undefined) return
+  if (
+    typeof request.maxChars !== "number" ||
+    !Number.isInteger(request.maxChars) ||
+    request.maxChars < MIN_CONTEXT_MAX_CHARS
+  ) {
+    throw new AgentRagRequestError(
+      `maxChars must be an integer >= ${MIN_CONTEXT_MAX_CHARS}`,
+    )
+  }
+}
+
+/** Validate write fields that transports may pass through untyped. */
+function validateRememberRequest(request: RememberRequest): void {
+  if (typeof request.kind !== "string" || !VALID_RECALL_KINDS.has(request.kind)) {
+    throw new AgentRagRequestError(
+      `invalid kind: ${String(request.kind)} (expected one of ${[...VALID_RECALL_KINDS].join("|")})`,
+    )
+  }
+  if (
+    request.sensitivity !== undefined &&
+    (typeof request.sensitivity !== "string" ||
+      !VALID_SENSITIVITIES.has(request.sensitivity))
+  ) {
+    throw new AgentRagRequestError(
+      `invalid sensitivity: ${String(request.sensitivity)} (expected one of normal|private|secret)`,
+    )
+  }
+}
 
 /** Reject invalid recall filters instead of silently falling back to defaults. */
 function validateRecallRequest(request: RecallRequest): void {
@@ -149,6 +183,7 @@ export class AgentRagService {
   }
 
   async inject(request: ServiceInjectionRequest): Promise<MemoryInjectionResult> {
+    validateInjectionRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     return this.client.inject({ ...request, ownerId })
   }
@@ -174,6 +209,7 @@ export class AgentRagService {
   }
 
   async remember(request: RememberRequest): Promise<MemoryRecord> {
+    validateRememberRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     const scope = request.scope ?? (request.projectId ? "project" : "user")
     if (scope === "project" && !request.projectId) {

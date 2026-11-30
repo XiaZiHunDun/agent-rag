@@ -62,9 +62,11 @@ MCP 客户端配置示例：
 | `project_resolve` | remote / 路径 / 名称 → 稳定 projectId |
 | `memory_stats` | 记忆规模统计 |
 
-`memory_context` 支持 `includeSensitive`；`memory_recall` 支持 `kinds`（按
-`MemoryKind` 枚举校验）、`tags`（any-of）、`minConfidence`、`includeSensitive`
-与 `includeExpired`，这些过滤条件会原样下传到召回逻辑。
+`memory_context` 支持 `includeSensitive`，`maxChars` 必须是 >= 200 的整数；
+`memory_recall` 支持 `kinds`（按 `MemoryKind` 枚举校验）、`tags`（any-of）、
+`minConfidence`、`includeSensitive` 与 `includeExpired`，这些过滤条件会原样下传
+到召回逻辑。`memory_remember` 的 `kind` 与 `sensitivity` 在 MCP 参数层使用枚举
+校验，非法值直接报错。
 
 ### 作为 HTTP 服务运行
 

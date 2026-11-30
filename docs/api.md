@@ -88,6 +88,9 @@ Authorization: Bearer <token>
 }
 ```
 
+`maxChars` 必须是整数且不小于 `MIN_CONTEXT_MAX_CHARS`（200）；小数、小于 200
+或非数字的值返回 `400`，不会静默截断到下限。
+
 ### POST /v1/recall
 
 ```json
@@ -129,6 +132,10 @@ Authorization: Bearer <token>
 ```
 
 `scope` 省略时按是否传 `projectId` 推断。响应 `{ "record": MemoryRecord }`。
+
+`kind` 必须是已定义的 `MemoryKind`，`sensitivity` 只接受 `normal` / `private` /
+`secret`；非法值返回 `400`，错误信息分别以 `invalid kind` / `invalid sensitivity`
+开头，不会等到核心层校验才给出模糊错误。
 
 ### POST /v1/tasks/report
 
@@ -235,7 +242,9 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 `memory_recall` 的 `kinds` 使用 `MemoryKind` 枚举校验，非法 kind 会在 MCP 参数
 校验阶段报错；`tags`、`minConfidence`、`includeSensitive`、`includeExpired`
 与 `limit` 会下传到同一 service 召回逻辑。`memory_context` 的
-`includeSensitive` 会同时作用于用户记忆与项目记忆的注入查询。
+`includeSensitive` 会同时作用于用户记忆与项目记忆的注入查询，`maxChars` 必须
+是 >= 200 的整数。`memory_remember` 的 `kind` 与 `sensitivity` 同样使用枚举
+校验，非法值在 MCP 参数校验阶段报错。
 
 推荐的助手侧调用顺序：
 
@@ -304,12 +313,29 @@ agent-rag recall --owner user_me --include-sensitive --include-expired
 生成可拼进 system prompt 的记忆块，结果写到 stdout，统计信息写到 stderr。
 
 - `--goal <text>`：当前任务目标，也作为召回查询。
-- `--max-chars <n>`：上下文字符预算，默认 2500。
+- `--max-chars <n>`：上下文字符预算，默认 2500；必须是 >= 200 的整数。
 - `--include-sensitive`：注入时包含 `sensitivity=secret` 的记录；默认过滤。
+
+`--max-chars` 为小数、小于 200 或非数字时，命令在 stderr 报
+`[agent-rag] invalid --max-chars` 并以 1 退出。
 
 ```bash
 agent-rag inject --owner user_me --project . --goal "修复登录超时"
 agent-rag inject --owner user_me --project . --goal "修复登录超时" --include-sensitive
+```
+
+### `remember`
+
+写入一条记忆，结果以 JSON 输出。
+
+- `--kind <kind>`：必填，单值；必须是已定义的 `MemoryKind`。
+- `--sensitivity <level>`：可选，只接受 `normal` / `private` / `secret`。
+- 非法 `--kind` / `--sensitivity` 会在 stderr 报 `invalid --kind` /
+  `invalid --sensitivity` 并以 1 退出。
+
+```bash
+agent-rag remember --owner user_me --kind preference --title 回复风格 \
+  --text "先结论，后细节。" --sensitivity private
 ```
 
 ### `stats [--by-kind] [--by-source]`
@@ -565,6 +591,8 @@ CLI 进程的退出码约定如下：
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` / `invalid --limit: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间；`--limit` 需为 1..50 的整数。 |
+| `invalid --kind: ...` / `invalid --sensitivity: ...`（`remember`） | `remember` 的写入字段非法。 | `--kind` 必须是已定义的 `MemoryKind`；`--sensitivity` 只接受 `normal` / `private` / `secret`。 |
+| `invalid --max-chars: ...` | `inject --max-chars` 非法。 | 必须是 >= 200 的整数；小数、更小的值或非数字都会被拒绝。 |
 | `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` / `invalid --timezone: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--source` 不能为空；`--timezone` 必须是合法 IANA 时区；`--since` / `--until` 接受纯日期、ISO 日期时间（偏移支持 `Z`/`z`/`±HH:MM`/`±HHMM`）及其他 `Date` 可解析值。以 `YYYY-M-D` 开头的值先校验年月日（含闰年），再校验时间/偏移；纯日期和无偏移日期时间按 `--timezone`（默认本机时区）解释，`--until` 取次日本地 `00:00` 减 1ms。非法时报 `not a valid calendar date` / `not a valid time` / `not a valid time offset` / `expected an IANA time zone`，且不写文件。 |
 | `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
 | `refusing to delete memory without --yes` | 整域删除未带确认。 | 先用 `--dry-run` 预览匹配条数，确认后加 `--yes`。 |

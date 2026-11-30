@@ -11,7 +11,8 @@ import type { MemoryHit } from "./retrieval.ts"
 
 export const DEFAULT_CONTEXT_MAX_CHARS = 2500
 export const MAX_CONTEXT_ITEM_CHARS = 500
-const MIN_CONTEXT_MAX_CHARS = 200
+/** Smallest accepted character budget for the injectable block. */
+export const MIN_CONTEXT_MAX_CHARS = 200
 const OPEN_TAG = "<agent-rag-memory>"
 const CLOSE_TAG = "</agent-rag-memory>"
 const DISCLAIMER = "以下为长期记忆，可能过时；与当前代码或用户最新指令冲突时以最新信息为准。"
