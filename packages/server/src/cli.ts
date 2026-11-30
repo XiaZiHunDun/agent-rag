@@ -6,6 +6,7 @@ import {
   MIN_CONTEXT_MAX_CHARS,
   isExpired,
   recordMatchesScope,
+  type MemoryFacts,
   type MemoryKind,
   type MemoryRecord,
   type MemoryScope,
@@ -44,6 +45,10 @@ interface CliValues {
   readonly limit?: string
   readonly "max-chars"?: string
   readonly "min-confidence"?: string
+  readonly confidence?: string
+  readonly "valid-from"?: string
+  readonly "valid-to"?: string
+  readonly facts?: string
   readonly sensitivity?: string
   readonly tag?: string[]
   readonly "include-expired"?: boolean
@@ -121,6 +126,11 @@ remember options:
   --scope user|project    Default: project when a project id is known
   --tag <tag>             Repeatable; trimmed, deduped, empty rejected
   --sensitivity <level>   normal|private|secret
+  --confidence <n>        Number in 0..1 (default: 0.8)
+  --valid-from <ISO>      ISO timestamp; must be earlier than --valid-to
+  --valid-to <ISO>        ISO timestamp
+  --facts <json>          JSON object whose values are string, number,
+                          boolean, or null
 
 stats options:
   --by-kind               Include per-kind record counts
@@ -846,6 +856,60 @@ function parseRememberSensitivity(raw: string | undefined): MemorySensitivity | 
   return sensitivity as MemorySensitivity
 }
 
+function parseRememberConfidence(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const value = Number(raw.trim())
+  if (!raw.trim() || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`invalid --confidence: ${raw} (expected a number between 0 and 1)`)
+  }
+  return value
+}
+
+function parseRememberIsoDate(
+  name: "--valid-from" | "--valid-to",
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined) return undefined
+  const value = raw.trim()
+  if (!value || !Number.isFinite(Date.parse(value))) {
+    throw new Error(`invalid ${name}: ${raw} (expected an ISO date)`)
+  }
+  return value
+}
+
+function parseRememberFacts(raw: string | undefined): MemoryFacts | undefined {
+  if (raw === undefined) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(`invalid --facts: ${raw} (expected a JSON object)`)
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`invalid --facts: ${raw} (expected a JSON object)`)
+  }
+  const facts: Record<string, string | number | boolean | null> = {}
+  for (const [key, value] of Object.entries(parsed)) {
+    if (
+      value !== null &&
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    ) {
+      throw new Error(
+        `invalid --facts: fact ${key} must be a string, number, boolean, or null`,
+      )
+    }
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new Error(
+        `invalid --facts: fact ${key} must be a string, number, boolean, or null`,
+      )
+    }
+    facts[key] = value
+  }
+  return facts
+}
+
 async function commandRecall(values: CliValues, positionals: readonly string[]): Promise<void> {
   const ownerId = requireOwner(values)
   const kinds = parseRecallKinds(values.kind)
@@ -893,6 +957,19 @@ async function commandRemember(values: CliValues): Promise<void> {
   const rawKind = Array.isArray(values.kind) ? values.kind.at(-1) : values.kind
   const kind = rawKind === undefined ? undefined : parseRememberKind(rawKind)
   const sensitivity = parseRememberSensitivity(values.sensitivity)
+  const confidence = parseRememberConfidence(values.confidence)
+  const validFrom = parseRememberIsoDate("--valid-from", values["valid-from"])
+  const validTo = parseRememberIsoDate("--valid-to", values["valid-to"])
+  const facts = parseRememberFacts(values.facts)
+  if (
+    validFrom !== undefined &&
+    validTo !== undefined &&
+    Date.parse(validTo) <= Date.parse(validFrom)
+  ) {
+    throw new Error(
+      `invalid --valid-to: ${values["valid-to"]} (must be later than --valid-from)`,
+    )
+  }
   if (!kind || !values.title || !values.text) {
     throw new Error("remember requires --kind, --title and --text")
   }
@@ -913,6 +990,10 @@ async function commandRemember(values: CliValues): Promise<void> {
     text: values.text,
     ...(values.tag === undefined ? {} : { tags: values.tag }),
     ...(sensitivity === undefined ? {} : { sensitivity }),
+    ...(confidence === undefined ? {} : { confidence }),
+    ...(validFrom === undefined ? {} : { validFrom }),
+    ...(validTo === undefined ? {} : { validTo }),
+    ...(facts === undefined ? {} : { facts }),
   })
   console.log(JSON.stringify(record, null, 2))
 }
@@ -1074,6 +1155,10 @@ async function main(): Promise<void> {
     limit: { type: "string" as const },
     "max-chars": { type: "string" as const },
     "min-confidence": { type: "string" as const },
+    confidence: { type: "string" as const },
+    "valid-from": { type: "string" as const },
+    "valid-to": { type: "string" as const },
+    facts: { type: "string" as const },
     sensitivity: { type: "string" as const },
     tag: { type: "string" as const, multiple: true as const },
     "include-expired": { type: "boolean" as const },
