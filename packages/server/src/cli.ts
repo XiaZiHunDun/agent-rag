@@ -143,11 +143,15 @@ export options:
   --out <path>            Destination JSONL file (required)
   --scope user|project    Only export records in that scope
   --source <client>       Only export records whose source.client matches
-  --since <time>          Only records with createdAt >= time (Date-parsable)
-  --until <time>          Only records with createdAt <= time (Date-parsable)
-                          --since/--until are inclusive and combine with the
-                          other filters using AND; no match still writes an
-                          empty JSONL and exits 0
+  --since <time>          Only records with createdAt >= time; a pure
+                          YYYY-MM-DD means local 00:00:00.000 that day
+  --until <time>          Only records with createdAt <= time; a pure
+                          YYYY-MM-DD means local 23:59:59.999 (whole day)
+                          Values with a time or timezone are parsed by Date.
+                          Invalid calendar dates are rejected. --since/--until
+                          are inclusive and combine with the other filters
+                          using AND; no match still writes an empty JSONL
+                          and exits 0
   --force                 Overwrite the destination if it already exists
 
 import options:
@@ -351,10 +355,59 @@ function parseExportSource(raw: string | undefined): string | undefined {
   return source
 }
 
-function parseExportTime(name: "--since" | "--until", raw: string | undefined): number | undefined {
+const PURE_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+    return leap ? 29 : 28
+  }
+  return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0
+}
+
+/**
+ * Parse a pure `YYYY-MM-DD` value in the host's local timezone.
+ * Returns undefined when the value is not a pure date, so callers can fall
+ * back to Date.parse for values that carry a time or timezone.
+ */
+function parsePureDate(
+  name: "--since" | "--until",
+  raw: string,
+  boundary: "start" | "end",
+): number | undefined {
+  const match = PURE_DATE_PATTERN.exec(raw)
+  if (!match) return undefined
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    throw new Error(`invalid ${name}: ${raw} (not a valid calendar date)`)
+  }
+  // setFullYear avoids the Date constructor's 1900 offset for years 0-99.
+  const date = new Date(0)
+  date.setFullYear(year, month - 1, day)
+  if (boundary === "start") {
+    date.setHours(0, 0, 0, 0)
+  } else {
+    date.setHours(23, 59, 59, 999)
+  }
+  return date.getTime()
+}
+
+function parseExportTime(
+  name: "--since" | "--until",
+  raw: string | undefined,
+  boundary: "start" | "end",
+): number | undefined {
   if (raw === undefined) return undefined
-  const timestamp = Date.parse(raw.trim())
-  if (!raw.trim() || !Number.isFinite(timestamp)) {
+  const value = raw.trim()
+  if (!value) {
+    throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
+  }
+  const pureDate = parsePureDate(name, value, boundary)
+  if (pureDate !== undefined) return pureDate
+  const timestamp = Date.parse(value)
+  if (!Number.isFinite(timestamp)) {
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
   }
   return timestamp
@@ -390,8 +443,8 @@ async function commandExport(values: CliValues): Promise<void> {
   }
   const scope = parseExportScope(values.scope)
   const source = parseExportSource(values.source)
-  const since = parseExportTime("--since", values.since)
-  const until = parseExportTime("--until", values.until)
+  const since = parseExportTime("--since", values.since, "start")
+  const until = parseExportTime("--until", values.until, "end")
   if (since !== undefined && until !== undefined && since > until) {
     throw new Error(
       `--since must not be later than --until (${values.since} > ${values.until})`,
