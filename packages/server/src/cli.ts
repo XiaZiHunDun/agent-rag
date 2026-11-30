@@ -6,6 +6,8 @@ import {
   isExpired,
   recordMatchesScope,
   type MemoryKind,
+  type MemoryRecord,
+  type MemoryScope,
 } from "@agent-rag/core"
 import { createHttpServer } from "./http-server.ts"
 import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
@@ -46,6 +48,8 @@ interface CliValues {
   readonly "include-sensitive"?: boolean
   readonly "by-kind"?: boolean
   readonly "by-source"?: boolean
+  readonly since?: string
+  readonly until?: string
   readonly out?: string
   readonly in?: string
   readonly id?: string
@@ -137,6 +141,13 @@ purge options:
 
 export options:
   --out <path>            Destination JSONL file (required)
+  --scope user|project    Only export records in that scope
+  --source <client>       Only export records whose source.client matches
+  --since <time>          Only records with createdAt >= time (Date-parsable)
+  --until <time>          Only records with createdAt <= time (Date-parsable)
+                          --since/--until are inclusive and combine with the
+                          other filters using AND; no match still writes an
+                          empty JSONL and exits 0
   --force                 Overwrite the destination if it already exists
 
 import options:
@@ -159,6 +170,8 @@ Examples:
   agent-rag purge --expired --dry-run
   agent-rag purge --expired --yes
   agent-rag export --out ~/agent-rag-backup.jsonl
+  agent-rag export --out ~/agent-rag-backup.jsonl --scope project \\
+    --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
   agent-rag import --in ~/agent-rag-backup.jsonl
 `
 
@@ -321,12 +334,78 @@ async function commandStats(values: CliValues): Promise<void> {
   console.log(JSON.stringify(output, null, 2))
 }
 
+function parseExportScope(raw: string | undefined): MemoryScope | undefined {
+  if (raw === undefined) return undefined
+  if (raw !== "user" && raw !== "project") {
+    throw new Error(`invalid --scope: ${raw} (expected user or project)`)
+  }
+  return raw
+}
+
+function parseExportSource(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const source = raw.trim()
+  if (!source) {
+    throw new Error("invalid --source: client name must be a non-empty string")
+  }
+  return source
+}
+
+function parseExportTime(name: "--since" | "--until", raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const timestamp = Date.parse(raw.trim())
+  if (!raw.trim() || !Number.isFinite(timestamp)) {
+    throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
+  }
+  return timestamp
+}
+
+interface ExportFilters {
+  readonly scope?: MemoryScope
+  readonly source?: string
+  readonly since?: number
+  readonly until?: number
+}
+
+function filterExportRecords(
+  records: readonly MemoryRecord[],
+  filters: ExportFilters,
+): readonly MemoryRecord[] {
+  return records.filter((record) => {
+    if (filters.scope !== undefined && record.scope !== filters.scope) return false
+    if (filters.source !== undefined && record.source.client !== filters.source) return false
+    if (filters.since !== undefined || filters.until !== undefined) {
+      const createdAt = Date.parse(record.createdAt)
+      if (!Number.isFinite(createdAt)) return false
+      if (filters.since !== undefined && createdAt < filters.since) return false
+      if (filters.until !== undefined && createdAt > filters.until) return false
+    }
+    return true
+  })
+}
+
 async function commandExport(values: CliValues): Promise<void> {
   if (!values.out) {
     throw new Error("export requires --out <path>")
   }
+  const scope = parseExportScope(values.scope)
+  const source = parseExportSource(values.source)
+  const since = parseExportTime("--since", values.since)
+  const until = parseExportTime("--until", values.until)
+  if (since !== undefined && until !== undefined && since > until) {
+    throw new Error(
+      `--since must not be later than --until (${values.since} > ${values.until})`,
+    )
+  }
+
   const stores = await loadStores(values)
-  const records = await stores.store.listAll()
+  const allRecords = await stores.store.listAll()
+  const records = filterExportRecords(allRecords, {
+    ...(scope === undefined ? {} : { scope }),
+    ...(source === undefined ? {} : { source }),
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
+  })
   const content = serializeMemoryJsonl(records)
 
   if (values.force) {
@@ -634,6 +713,8 @@ async function main(): Promise<void> {
     "include-sensitive": { type: "boolean" as const },
     "by-kind": { type: "boolean" as const },
     "by-source": { type: "boolean" as const },
+    since: { type: "string" as const },
+    until: { type: "string" as const },
     out: { type: "string" as const },
     in: { type: "string" as const },
     id: { type: "string" as const },

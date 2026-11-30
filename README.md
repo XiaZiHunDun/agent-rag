@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 114 个测试
+pnpm test          # 118 个测试
 pnpm typecheck
 ```
 
@@ -108,7 +108,17 @@ agent-rag recall --owner user_me --project . 发布 \
 agent-rag recall --owner user_me --include-sensitive --include-expired
 agent-rag stats
 agent-rag forget --owner user_me --project . --yes
+agent-rag export --out ~/agent-rag-backup.jsonl
+agent-rag export --out ~/agent-rag-backup.jsonl \
+  --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
+agent-rag import --in ~/agent-rag-backup.jsonl
 ```
+
+`export` 默认导出全部记录；`--scope user|project`、`--source <client>`、
+`--since <time>`、`--until <time>` 可组合过滤（AND）。时间比较记录的 `createdAt`，
+闭区间，接受 `Date` 可解析的值；`--since` 晚于 `--until` 会报错。过滤后没有匹配
+记录时仍会写出空 JSONL 并以 0 退出，输出保持 `{ "exported": N, "out": "..." }`；
+目标文件已存在时仍需 `--force` 覆盖。
 
 数据默认保存在 `~/.agent-rag/`（`AGENT_RAG_HOME` 可覆盖）：
 
