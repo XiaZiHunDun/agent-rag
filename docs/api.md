@@ -139,6 +139,7 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
   "text": "固定使用 release 分支。",
   "facts": { "branch": "release" },
   "tags": ["release"],
+  "supersedes": ["mem_old…"],
   "confidence": 0.9,
   "sensitivity": "normal",
   "client": "dsh-wfxm"
@@ -153,6 +154,13 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
 归一逻辑：逐项 trim、按首次出现去重；trim 后为空返回 `400`，错误信息为
 `tags must contain non-empty strings`。因此写入 `" release "` 后可用 `release`
 召回。
+
+`supersedes` 可选，用于声明本条记录取代哪些旧记录：必须是字符串数组，且每项
+trim 后非空；非数组、含空串或含非字符串都返回 `400`（错误信息以 `supersedes`
+开头）。写入成功后新记录立即生效，旧记录的 `validTo` 由 core 的
+`retireSupersededRecords` 关闭，默认 `/v1/recall` 不再返回旧记录；需要查看历史
+时传 `includeExpired: true`。被取代记录必须与新记录处于同一 scope，否则由 core
+抛出 `MemoryValidationError`，HTTP 同样映射为 `400`。
 ### POST /v1/tasks/report
 
 ```json
@@ -319,7 +327,7 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | --- | --- | --- |
 | `memory_context` | `goal?`, `files?`, `projectId?`, `maxChars?`, `includeSensitive?` | 注入文本块（无命中时提示 no relevant memory） |
 | `memory_recall` | `text`, `scope?`, `projectId?`, `limit?`, `kinds?`, `tags?`, `minConfidence?`, `includeSensitive?`, `includeExpired?` | 命中列表 JSON |
-| `memory_remember` | `kind`, `title`, `text`, `scope?`, `projectId?`, `facts?`, `tags?`, `confidence?`, `sensitivity?` | 新记录 JSON |
+| `memory_remember` | `kind`, `title`, `text`, `scope?`, `projectId?`, `facts?`, `tags?`, `supersedes?`, `confidence?`, `sensitivity?` | 新记录 JSON |
 | `memory_report_task` | `taskId`, `goal`, `summary`, `status`, `projectId?`, `project?`, `changedFiles?`, `tests?`, `items?` | `{ projectId, written, recordIds, issues }` |
 | `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?`（`facts[].kind?` 须为 `MemoryKind`；`facts[].tags?`、`facts[].confidence?` 0..1、`facts[].sensitivity?` 为 `normal` / `private` / `secret`） | `{ written, recordIds, issues }` |
 | `project_resolve` | `remoteUrl?`, `localPath?`, `name?` | `ProjectIdentity` |
@@ -338,6 +346,9 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 查询，`maxChars` 必须是 >= 200 的整数。`memory_remember` 的 `kind` 与
 `sensitivity` 同样在写入前校验，非法值直接报错；其 `tags` 也走与 recall 相同的
 core `normalizeTags` 规则（trim、按首次出现去重，空元素报错），保证三端写入一致。
+`memory_remember` 的 `supersedes` 会原样透传给 service：schema 接受字符串数组，
+service 再校验每项 trim 后非空，并在写入后关闭同 scope 旧记录的 `validTo`；
+跨 scope 的 id 仍由 core 抛 `MemoryValidationError`。
 `memory_report_task` 的 `items[].kind` 仍只接受 `decision` / `convention` /
 `recipe` / `issue` / `note` / `task_summary` 子集。`memory_report_session` 的
 `facts[].kind` 则在参数解析期按完整 `MEMORY_KINDS` 枚举校验，非法值直接返回

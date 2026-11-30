@@ -693,6 +693,71 @@ test("remember rejects invalid kind and sensitivity with HTTP 400", async () => 
   }
 })
 
+test("remember with supersedes retires the old record and hides it from default recall", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    const old = await client.remember({
+      scope: "user",
+      kind: "convention",
+      title: "发布旧约定",
+      text: "发布使用 old 分支",
+    })
+    assert.equal(old.validTo, undefined)
+
+    const replacement = await client.remember({
+      scope: "user",
+      kind: "convention",
+      title: "发布新约定",
+      text: "发布使用 new 分支",
+      supersedes: [old.id],
+    })
+    assert.deepEqual(replacement.supersedes, [old.id])
+
+    const storedOld = await app.service.client.get(old.id)
+    assert.ok(storedOld?.validTo, "old record must get validTo")
+
+    const hits = await client.recall({ text: "发布" })
+    assert.deepEqual(
+      hits.map((hit) => hit.record.id),
+      [replacement.id],
+    )
+  } finally {
+    await app.close()
+  }
+})
+
+test("remember rejects invalid supersedes shapes with HTTP 400", async () => {
+  const app = await startServer()
+  try {
+    const invalidSupersedes: { name: string; value: unknown }[] = [
+      { name: "not an array", value: "mem_old" },
+      { name: "contains an empty string", value: [""] },
+      { name: "contains a blank string", value: ["   "] },
+      { name: "contains a non-string", value: ["mem_old", 42] },
+    ]
+    for (const invalid of invalidSupersedes) {
+      const response = await fetch(`${app.baseUrl}/v1/remember`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ownerId: "user-1",
+          kind: "note",
+          title: "非法 supersedes",
+          text: "不应写入",
+          supersedes: invalid.value,
+        }),
+      })
+      assert.equal(response.status, 400, invalid.name)
+      const body = (await response.json()) as { error: string }
+      assert.match(body.error, /supersedes/, invalid.name)
+    }
+    assert.equal((await app.service.stats()).total, 0)
+  } finally {
+    await app.close()
+  }
+})
+
 test("reportTask validates items before writing task or item records", async () => {
   const app = await startServer()
   try {

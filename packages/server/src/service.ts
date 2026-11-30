@@ -154,6 +154,18 @@ function validateRememberRequest(request: RememberRequest): void {
       `invalid sensitivity: ${String(request.sensitivity)} (expected one of normal|private|secret)`,
     )
   }
+  if (request.supersedes !== undefined) {
+    if (
+      !Array.isArray(request.supersedes) ||
+      !request.supersedes.every(
+        (id) => typeof id === "string" && id.trim().length > 0,
+      )
+    ) {
+      throw new AgentRagRequestError(
+        "supersedes must be an array of non-empty strings",
+      )
+    }
+  }
 }
 
 interface NormalizedRecallFilters {
@@ -328,6 +340,7 @@ export class AgentRagService {
       text: request.text,
       ...(request.facts === undefined ? {} : { facts: request.facts }),
       ...(tags === undefined ? {} : { tags }),
+      ...(request.supersedes === undefined ? {} : { supersedes: request.supersedes }),
       source: { kind: "manual", ref: `manual:${client}:${randomUUID()}`, client },
       ...(request.confidence === undefined ? {} : { confidence: request.confidence }),
       ...(request.sensitivity === undefined ? {} : { sensitivity: request.sensitivity }),

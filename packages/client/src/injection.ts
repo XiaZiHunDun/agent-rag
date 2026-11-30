@@ -186,6 +186,8 @@ export interface RememberRequest {
   readonly text: string
   readonly facts?: MemoryFacts
   readonly tags?: readonly string[]
+  /** Ids of records this write replaces, within the same scope. */
+  readonly supersedes?: readonly string[]
   readonly confidence?: number
   readonly sensitivity?: MemorySensitivity
   readonly client?: string
