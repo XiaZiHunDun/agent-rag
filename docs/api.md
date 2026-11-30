@@ -199,6 +199,10 @@ trim 后非空；非数组、含空串或含非字符串都返回 `400`（错误
 `tags must contain non-empty strings (index 1 is empty after trimming)`。因此
 item 写入 `" release "` 后可用 `recall --tag release` 命中。
 
+`tests` 若提供必须是对象：`command` trim 后非空、`passed` 为布尔、`summary`
+若存在为字符串；`occurredAt` 若提供必须能被 `Date.parse` 解析。任一非法直接返回
+`400`（MCP 为 `isError`），不会出现「200 但 `written=0`」的半成功。
+
 ### POST /v1/sessions/report
 
 ```json
@@ -222,6 +226,11 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 响应同任务上报（无 `projectId`）。`facts[].tags` 同样走 core 的 `normalizeTags`
 规则（trim、按首次出现去重）；trim 后为空时记录不会写入，原因出现在响应的
 `issues` 中。
+
+`facts[]` 的 `title` / `text` trim 后必须非空；`kind`、`confidence`（0..1）、
+`sensitivity` 非法，或 `profile` 的字符串字段/字符串数组/`relationships[].name` /
+`relationships[].relation` 类型不对时，直接返回 `400`（MCP 为 `isError`），不再
+静默丢弃事实。`occurredAt` 规则与 `/v1/tasks/report` 相同。
 
 ### POST /v1/forget
 
@@ -349,8 +358,13 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 `sensitivity` 同样在写入前校验，非法值直接报错；其 `tags` 也走与 recall 相同的
 core `normalizeTags` 规则（trim、按首次出现去重，空元素报错），保证三端写入一致。
 `memory_remember` 的 `supersedes` 会原样透传给 service：schema 接受字符串数组，
-service 再校验每项 trim 后非空，并在写入后关闭同 scope 旧记录的 `validTo`；
-跨 scope 的 id 仍由 core 抛 `MemoryValidationError`。
+service 再校验每项 trim 后非空，并在写入前校验目标 scope；跨 scope 的 id 由
+core 抛 `MemoryValidationError`，且不会留下已写入的新记录。
+`memory_recall` 与 `memory_remember` 的 `scope` 必须与 `projectId` 一致：
+`scope=project` 但解析后没有 `projectId`（包括默认项目也未配置）时报错；
+显式传入 `projectId` 且 `scope=user` 同样报错，不会静默改查/改写 user scope。
+`memory_report_task` / `memory_report_session` 的 `tests`、`facts`、`profile`
+校验与 HTTP 相同，非法时返回 `isError`。
 `memory_report_task` 的 `items[].kind` 仍只接受 `decision` / `convention` /
 `recipe` / `issue` / `note` / `task_summary` 子集。`memory_report_session` 的
 `facts[].kind` 则在参数解析期按完整 `MEMORY_KINDS` 枚举校验，非法值直接返回
@@ -373,7 +387,7 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 `--data-dir <dir>`、`--store json|memory`、`--owner <id>` 等；本地默认读写
 `~/.agent-rag/`（可用 `AGENT_RAG_HOME` 覆盖）。
 
-`serve` 与 `mcp` 支持可重复的 `--project-root <dir>`：只对 realpath 位于这些根目录内的 `localPath` 做 `.git` 发现，且 gitdir/config 的 realpath 也必须在根内；越界按非仓库处理，不会返回 `400`。未配置时一律不做本地 `.git` 发现（等价空允许列表），仍按 path 别名解析，启动时打印一行警告。CLI 的 `resolve` 等直接调用 `enrichProjectLocator` 的本地命令保持不受限。
+`serve` 与 `mcp` 支持可重复的 `--project-root <dir>`：只对 realpath 位于这些根目录内的 `localPath` 做 `.git` 发现，且 gitdir/config 的 realpath 也必须在根内；越界按非仓库处理，不会返回 `400`。未配置时一律不做本地 `.git` 发现（等价空允许列表），仍按 path 别名解析，启动时打印一行警告。CLI 的 `resolve` / `recall` / `remember` / `inject` / `forget` 同样接受可重复的 `--project-root`：传入时套用相同的根目录限制；不传时保持原有的不受限行为（本地命令不打印该警告）。
 
 | 命令 | 说明 |
 | --- | --- |
@@ -453,6 +467,9 @@ agent-rag inject --owner user_me --project . --goal "修复登录超时" --inclu
 - `--tag <tag>`：可选，可重复；每项先 trim、按首次出现去重，trim 后为空则拒绝。
   例如 `--tag " release "` 写入后，`recall --tag release` 可以命中。
 - `--confidence <0-1>`：可选，写入置信度，必须在 0..1 之间（含边界）。
+- `--supersedes <id>`：可选，可重复；声明本条记录取代哪些旧记录。目标必须与新
+  记录同 scope，跨 scope 会在写入前报错（`superseded record ... is outside scope ...`）
+  并以 1 退出，且不会留下新记录。
 - `--valid-from <ISO>` / `--valid-to <ISO>`：可选，写入有效期；必须是 `Date`
   可解析的 ISO 时间。两者同时给出时，`--valid-to` 必须晚于 `--valid-from`，
   否则在读取 store 之前直接拒绝。

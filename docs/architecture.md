@@ -176,7 +176,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 ## 11. 存储与演进
 
 - **本地单用户**：`JsonTextStore`（跨进程文件锁 + 原子写、启动重建索引），`projects.json` 保存项目身份。
-- **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。
+- **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。查询词按 OR 组合（与内存 BM25 一致），`tags` 条件下推到 SQL 后再 `LIMIT`，避免过滤前截断导致漏召回。
 - **后续**：SQLite FTS5 适配、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 
 `TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats）是存储可替换的边界。

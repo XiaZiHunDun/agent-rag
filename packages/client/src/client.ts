@@ -1,4 +1,5 @@
 import {
+  assertSupersedeTargetsInScope,
   projectAndStore,
   retireSupersededRecords,
   type MemoryHit,
@@ -60,6 +61,9 @@ export class AgentRagClient {
       context,
       {
         upsertMany: async (records) => {
+          for (const record of records) {
+            await assertSupersedeTargetsInScope(this.store, record)
+          }
           await this.store.upsertMany(records)
           for (const record of records) {
             await retireSupersededRecords(this.store, record)
@@ -85,6 +89,8 @@ export class AgentRagClient {
 
   /** Writes the record, then closes the validity window of superseded ones. */
   async remember(record: MemoryRecord): Promise<readonly string[]> {
+    // Validate first so a rejected cross-scope supersedes leaves no record behind.
+    await assertSupersedeTargetsInScope(this.store, record)
     await this.store.upsert(record)
     return retireSupersededRecords(this.store, record)
   }

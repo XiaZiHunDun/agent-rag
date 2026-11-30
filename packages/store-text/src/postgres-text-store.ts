@@ -103,7 +103,8 @@ function searchTextOf(record: MemoryRecord): { text: string; tokens: string } {
 }
 
 function queryTokens(text: string): string {
-  return [...new Set(tokenize(text))].join(" ")
+  // OR semantics, matching the in-memory BM25 index: any query term counts.
+  return [...new Set(tokenize(text))].join(" | ")
 }
 
 /**
@@ -229,8 +230,8 @@ export class PostgresTextStore implements TextMemoryStore {
     if (tokens) {
       params.push(tokens)
       const index = params.length
-      where.push(`search_vector @@ plainto_tsquery('simple', $${index})`)
-      rank = `ts_rank_cd(search_vector, plainto_tsquery('simple', $${index}))`
+      where.push(`search_vector @@ to_tsquery('simple', $${index})`)
+      rank = `ts_rank_cd(search_vector, to_tsquery('simple', $${index}))`
     }
     if (!query.includeSensitive) where.push("sensitivity <> 'secret'")
     if (!query.includeExpired) {
@@ -249,7 +250,13 @@ export class PostgresTextStore implements TextMemoryStore {
       })
       where.push(`kind IN (${placeholders.join(",")})`)
     }
-    params.push(limit * 3)
+    if (query.tags && query.tags.length > 0) {
+      // Filter in SQL so tags do not interact with LIMIT; the JS check below
+      // stays as a guard for rows written by older schemas.
+      params.push([...query.tags])
+      where.push(`tags ?| $${params.length}::text[]`)
+    }
+    params.push(limit)
     const limitIndex = params.length
 
     const result = await this.client.query<MemoryRow & { rank: number }>(

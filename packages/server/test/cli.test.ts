@@ -137,3 +137,101 @@ test("resolve --path reuses the project identity of its git remote", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("resolve honors --project-root for local .git discovery", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-root-"))
+  try {
+    const repo = join(dir, "repo")
+    mkdirSync(join(repo, ".git"), { recursive: true })
+    writeFileSync(
+      join(repo, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:acme/rooted.git\n',
+    )
+
+    const unrestricted = runCli("resolve", "--data-dir", join(dir, "data-1"), "--path", repo)
+    assert.equal(unrestricted.status, 0)
+    assert.equal(
+      (JSON.parse(unrestricted.stdout) as { remoteUrl?: string }).remoteUrl,
+      "git@github.com:acme/rooted.git",
+    )
+
+    const emptyRoot = join(dir, "empty-root")
+    mkdirSync(emptyRoot)
+    const restricted = runCli(
+      "resolve",
+      "--data-dir",
+      join(dir, "data-2"),
+      "--path",
+      repo,
+      "--project-root",
+      emptyRoot,
+    )
+    assert.equal(restricted.status, 0)
+    assert.equal(
+      (JSON.parse(restricted.stdout) as { remoteUrl?: string }).remoteUrl,
+      undefined,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("remember supports --supersedes and rejects cross-scope ids", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-supersedes-"))
+  try {
+    const dataDir = join(dir, "data")
+    const remember = (...args: readonly string[]) =>
+      runCli("remember", "--data-dir", dataDir, ...args)
+    const recall = (...args: readonly string[]) =>
+      runCli("recall", "--data-dir", dataDir, ...args)
+
+    const previous = remember(
+      "--owner", "user-1",
+      "--kind", "convention",
+      "--title", "旧约定",
+      "--text", "旧值",
+    )
+    assert.equal(previous.status, 0)
+    const previousId = (JSON.parse(previous.stdout) as { id: string }).id
+
+    const replacement = remember(
+      "--owner", "user-1",
+      "--kind", "convention",
+      "--title", "新约定",
+      "--text", "新值",
+      "--supersedes", previousId,
+    )
+    assert.equal(replacement.status, 0)
+
+    const hits = JSON.parse(
+      recall("--owner", "user-1", "--include-expired", "--text", "约定").stdout,
+    ) as { record: { title: string; validTo?: string } }[]
+    assert.equal(hits.length, 2)
+    assert.ok(hits.some((hit) => hit.record.title === "旧约定" && hit.record.validTo !== undefined))
+    assert.ok(hits.some((hit) => hit.record.title === "新约定" && hit.record.validTo === undefined))
+
+    const foreign = remember(
+      "--owner", "user-2",
+      "--kind", "note",
+      "--title", "别人的记录",
+      "--text", "不应被跨 scope 取代",
+    )
+    assert.equal(foreign.status, 0)
+    const foreignId = (JSON.parse(foreign.stdout) as { id: string }).id
+
+    const cross = remember(
+      "--owner", "user-1",
+      "--kind", "note",
+      "--title", "不应落库",
+      "--text", "跨 scope 应失败",
+      "--supersedes", foreignId,
+    )
+    assert.equal(cross.status, 1)
+    assert.match(cross.stderr, /outside scope/)
+
+    const after = JSON.parse(recall("--owner", "user-1", "--text", "不应落库").stdout) as unknown[]
+    assert.equal(after.length, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

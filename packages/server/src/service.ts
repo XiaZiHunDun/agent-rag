@@ -125,6 +125,127 @@ function validateTaskReportItems(items: unknown): void {
   }
 }
 
+function requireRequestObject(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new AgentRagRequestError(`${label} must be an object`)
+  }
+  return value as Record<string, unknown>
+}
+
+function validateOccurredAt(value: string | undefined): void {
+  if (value === undefined) return
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) {
+    throw new AgentRagRequestError("occurredAt must be an ISO date")
+  }
+}
+
+function validateStringList(value: unknown, label: string): void {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new AgentRagRequestError(`${label} must be an array of strings`)
+  }
+}
+
+/** Reject malformed task reports before projection writes a partial record. */
+function validateTaskReportRequest(request: TaskReportRequest): void {
+  validateTaskReportItems(request.items)
+  if (request.tests !== undefined) {
+    const tests = requireRequestObject(request.tests, "tests")
+    const command = tests["command"]
+    if (typeof command !== "string" || command.trim().length === 0) {
+      throw new AgentRagRequestError("tests.command must be a non-empty string")
+    }
+    if (typeof tests["passed"] !== "boolean") {
+      throw new AgentRagRequestError("tests.passed must be a boolean")
+    }
+    if (tests["summary"] !== undefined && typeof tests["summary"] !== "string") {
+      throw new AgentRagRequestError("tests.summary must be a string")
+    }
+  }
+  validateOccurredAt(request.occurredAt)
+}
+
+function validateSessionProfile(profile: unknown): void {
+  const fields = requireRequestObject(profile, "profile")
+  for (const key of ["displayName", "communicationStyle"] as const) {
+    if (fields[key] !== undefined && typeof fields[key] !== "string") {
+      throw new AgentRagRequestError(`profile.${key} must be a string`)
+    }
+  }
+  for (const key of ["preferences", "commitments"] as const) {
+    if (fields[key] !== undefined) validateStringList(fields[key], `profile.${key}`)
+  }
+  if (fields["relationships"] !== undefined) {
+    if (!Array.isArray(fields["relationships"])) {
+      throw new AgentRagRequestError("profile.relationships must be an array")
+    }
+    for (const [index, item] of fields["relationships"].entries()) {
+      const relationship = requireRequestObject(item, `profile.relationships[${index}]`)
+      for (const key of ["name", "relation"] as const) {
+        const value = relationship[key]
+        if (typeof value !== "string" || value.trim().length === 0) {
+          throw new AgentRagRequestError(
+            `profile.relationships[${index}].${key} must be a non-empty string`,
+          )
+        }
+      }
+      if (relationship["notes"] !== undefined && typeof relationship["notes"] !== "string") {
+        throw new AgentRagRequestError(
+          `profile.relationships[${index}].notes must be a string`,
+        )
+      }
+    }
+  }
+}
+
+function validateSessionFacts(facts: unknown): void {
+  if (!Array.isArray(facts)) throw new AgentRagRequestError("facts must be an array")
+  for (const [index, fact] of facts.entries()) {
+    const fields = requireRequestObject(fact, `facts[${index}]`)
+    for (const key of ["title", "text"] as const) {
+      const value = fields[key]
+      if (typeof value !== "string" || value.trim().length === 0) {
+        throw new AgentRagRequestError(`facts[${index}].${key} must be a non-empty string`)
+      }
+    }
+    if (
+      fields["kind"] !== undefined &&
+      (typeof fields["kind"] !== "string" || !VALID_RECALL_KINDS.has(fields["kind"]))
+    ) {
+      throw new AgentRagRequestError(`facts[${index}].kind is invalid`)
+    }
+    if (fields["confidence"] !== undefined) {
+      const value = fields["confidence"]
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > 1
+      ) {
+        throw new AgentRagRequestError(
+          `facts[${index}].confidence must be a number between 0 and 1`,
+        )
+      }
+    }
+    if (
+      fields["sensitivity"] !== undefined &&
+      (typeof fields["sensitivity"] !== "string" ||
+        !VALID_SENSITIVITIES.has(fields["sensitivity"]))
+    ) {
+      throw new AgentRagRequestError(`facts[${index}].sensitivity is invalid`)
+    }
+    if (fields["tags"] !== undefined) {
+      validateStringList(fields["tags"], `facts[${index}].tags`)
+    }
+  }
+}
+
+/** Reject malformed session reports instead of silently dropping facts. */
+function validateSessionReportRequest(request: SessionReportRequest): void {
+  validateOccurredAt(request.occurredAt)
+  if (request.profile !== undefined) validateSessionProfile(request.profile)
+  if (request.facts !== undefined) validateSessionFacts(request.facts)
+}
+
 /** Reject a non-integer or too-small context budget instead of clamping it. */
 function validateInjectionRequest(request: ServiceInjectionRequest): void {
   if (request.maxChars === undefined) return
@@ -353,7 +474,7 @@ export class AgentRagService {
   }
 
   async reportTask(request: TaskReportRequest): Promise<ReportResult> {
-    validateTaskReportItems(request.items)
+    validateTaskReportRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     const projectId = await this.resolveProjectId(request)
     const occurredAt = request.occurredAt ?? this.clock()
@@ -387,6 +508,7 @@ export class AgentRagService {
   }
 
   async reportSession(request: SessionReportRequest): Promise<ReportResult> {
+    validateSessionReportRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     const occurredAt = request.occurredAt ?? this.clock()
     const client = request.client ?? this.defaultClient

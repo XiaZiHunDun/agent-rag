@@ -233,3 +233,34 @@ test("empty query returns recent records and stats group scopes, kinds and sourc
   assert.deepEqual(stats.byKind, { note: 1, decision: 1, preference: 1 })
   assert.deepEqual(stats.bySource, { wfxm: 2, "dsh-wfxm": 1 })
 })
+
+test("tags filter is applied before LIMIT", async () => {
+  const records = Array.from({ length: 10 }, (_, index) =>
+    record(p1, {
+      title: `公共记录 ${index}`,
+      text: "common text for every row",
+      tags: index === 0 ? ["target"] : ["other"],
+      updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T00:00:00Z`,
+    }),
+  )
+  await store.upsertMany(records)
+
+  const hits = await store.search({
+    scope: p1,
+    text: "common",
+    tags: ["target"],
+    limit: 2,
+  })
+  assert.deepEqual(hits.map((hit) => hit.record.title), ["公共记录 0"])
+})
+
+test("multi-term queries use OR semantics like the in-memory index", async () => {
+  await store.upsertMany([
+    record(p1, { title: "两条都有", text: "alpha beta" }),
+    record(p1, { title: "只有一条", text: "alpha only" }),
+    record(p1, { title: "都不含", text: "gamma" }),
+  ])
+
+  const hits = await store.search({ scope: p1, text: "alpha beta", limit: 10 })
+  assert.deepEqual(hits.map((hit) => hit.record.title).sort(), ["两条都有", "只有一条"])
+})

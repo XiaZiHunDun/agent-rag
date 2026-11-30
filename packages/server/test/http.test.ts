@@ -921,3 +921,99 @@ test("reportTask validates items before writing task or item records", async () 
     await app.close()
   }
 })
+
+test("rejects malformed task tests and occurredAt without writing", async () => {
+  const app = await startServer()
+  try {
+    const projectId = (
+      await app.service.resolveProject({ remoteUrl: "git@github.com:acme/task-validation.git" })
+    ).projectId
+    const post = (extra: Record<string, unknown>) =>
+      fetch(`${app.baseUrl}/v1/tasks/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ownerId: "user-1",
+          projectId,
+          taskId: "task-bad",
+          goal: "校验",
+          summary: "summary",
+          status: "completed",
+          ...extra,
+        }),
+      })
+
+    assert.equal((await post({ tests: { passed: true } })).status, 400)
+    assert.equal(
+      (await post({ tests: { command: "pnpm test", passed: "yes" } })).status,
+      400,
+    )
+    assert.equal(
+      (await post({ tests: { command: "pnpm test", passed: true, summary: 1 } })).status,
+      400,
+    )
+    assert.equal((await post({ occurredAt: "not-a-date" })).status, 400)
+    assert.equal((await app.service.stats()).total, 0)
+
+    const valid = await post({ tests: { command: "pnpm test", passed: true } })
+    assert.equal(valid.status, 200)
+    const body = (await valid.json()) as { written: number; issues: string[] }
+    assert.equal(body.written, 1)
+    assert.deepEqual(body.issues, [])
+  } finally {
+    await app.close()
+  }
+})
+
+test("rejects malformed session facts and profile without writing", async () => {
+  const app = await startServer()
+  try {
+    const post = (extra: Record<string, unknown>) =>
+      fetch(`${app.baseUrl}/v1/sessions/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ownerId: "user-1",
+          sessionId: "session-bad",
+          summary: "summary",
+          ...extra,
+        }),
+      })
+
+    assert.equal((await post({ facts: [{ title: "", text: "x" }] })).status, 400)
+    assert.equal((await post({ facts: [{ title: "t", text: "   " }] })).status, 400)
+    assert.equal(
+      (await post({ facts: [{ title: "t", text: "x", kind: "bogus" }] })).status,
+      400,
+    )
+    assert.equal(
+      (await post({ facts: [{ title: "t", text: "x", confidence: 2 }] })).status,
+      400,
+    )
+    assert.equal(
+      (await post({ facts: [{ title: "t", text: "x", sensitivity: "open" }] })).status,
+      400,
+    )
+    assert.equal(
+      (await post({ profile: { preferences: ["ok", 1] } })).status,
+      400,
+    )
+    assert.equal(
+      (await post({ profile: { relationships: [{ name: "", relation: "同事" }] } })).status,
+      400,
+    )
+    assert.equal((await post({ occurredAt: "nope" })).status, 400)
+    assert.equal((await app.service.stats()).total, 0)
+
+    const valid = await post({
+      profile: { displayName: "小王", preferences: ["中文回复"] },
+      facts: [{ title: "发布分支", text: "固定 release", kind: "convention" }],
+    })
+    assert.equal(valid.status, 200)
+    const body = (await valid.json()) as { written: number; issues: string[] }
+    assert.equal(body.written, 2)
+    assert.deepEqual(body.issues, [])
+  } finally {
+    await app.close()
+  }
+})

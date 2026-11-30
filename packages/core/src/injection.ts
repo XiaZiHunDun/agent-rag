@@ -11,6 +11,7 @@ import type { MemoryHit } from "./retrieval.ts"
 
 export const DEFAULT_CONTEXT_MAX_CHARS = 2500
 export const MAX_CONTEXT_ITEM_CHARS = 500
+const MAX_CONTEXT_TITLE_CHARS = 200
 /** Smallest accepted character budget for the injectable block. */
 export const MIN_CONTEXT_MAX_CHARS = 200
 const OPEN_TAG = "<agent-rag-memory>"
@@ -75,10 +76,21 @@ function resolveMaxChars(value: number | undefined): number {
   return value
 }
 
-function normalizeText(text: string): string {
-  const collapsed = text.replace(/\s+/g, " ").trim()
-  if (collapsed.length <= MAX_CONTEXT_ITEM_CHARS) return collapsed
-  return `${collapsed.slice(0, MAX_CONTEXT_ITEM_CHARS - 1)}…`
+/**
+ * Collapse whitespace, neutralize the block's own tags, then truncate.
+ *
+ * Titles and text come from remembered content. A literal `</agent-rag-memory>`
+ * (or a newline that creates one) would close the block early and move the rest
+ * of the line outside the tags, so the opening `<` is rewritten to a full-width
+ * lookalike. Only this tag is touched; ordinary angle brackets stay readable.
+ */
+function inlineText(text: string, maxChars: number): string {
+  const collapsed = text
+    .replace(/<(\/?agent-rag-memory)/gi, "＜$1")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (collapsed.length <= maxChars) return collapsed
+  return `${collapsed.slice(0, maxChars - 1)}…`
 }
 
 function toEntry(hit: MemoryHit): MemoryContextEntry {
@@ -87,8 +99,8 @@ function toEntry(hit: MemoryHit): MemoryContextEntry {
     id: record.id,
     scope: record.scope,
     kind: record.kind,
-    title: record.title,
-    text: normalizeText(record.text),
+    title: inlineText(record.title, MAX_CONTEXT_TITLE_CHARS),
+    text: inlineText(record.text, MAX_CONTEXT_ITEM_CHARS),
     score: hit.score,
     confidence: record.confidence,
     source: record.source,

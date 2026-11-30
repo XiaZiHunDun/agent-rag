@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
   InMemoryProjectionCheckpointStore,
+  MemoryValidationError,
   createMemoryRecord,
   type ProjectionEvent,
 } from "@agent-rag/core"
@@ -123,4 +124,61 @@ test("manual remember and forget use the same scope rules", async () => {
   const deleted = await client.forget({ scope: "user", ownerId: "user-1" })
   assert.equal(deleted, 1)
   assert.equal((await client.stats()).total, 0)
+})
+
+test("cross-scope supersedes is rejected before the replacement is stored", async () => {
+  const { store, client } = makeClient()
+  const foreign = createMemoryRecord({
+    scope: "user",
+    ownerId: "user-2",
+    kind: "note",
+    title: "别人的记录",
+    text: "不属于 user-1。",
+    source: { kind: "manual", ref: "foreign-1" },
+  })
+  await client.remember(foreign)
+
+  const replacement = createMemoryRecord({
+    scope: "user",
+    ownerId: "user-1",
+    kind: "note",
+    title: "替换记录",
+    text: "不应落库。",
+    source: { kind: "manual", ref: "replacement-1" },
+    supersedes: [foreign.id],
+  })
+  await assert.rejects(
+    () => client.remember(replacement),
+    (error: unknown) => error instanceof MemoryValidationError,
+  )
+  assert.equal(await store.get(replacement.id), null)
+  assert.equal((await store.get(foreign.id))?.validTo, undefined)
+})
+
+test("same-scope supersedes retires the old record and keeps unknown ids quiet", async () => {
+  const { store, client } = makeClient()
+  const previous = createMemoryRecord({
+    scope: "user",
+    ownerId: "user-1",
+    kind: "convention",
+    title: "旧约定",
+    text: "旧值。",
+    source: { kind: "manual", ref: "old-1" },
+  })
+  const replacement = createMemoryRecord({
+    scope: "user",
+    ownerId: "user-1",
+    kind: "convention",
+    title: "新约定",
+    text: "新值。",
+    source: { kind: "manual", ref: "new-1" },
+    supersedes: [previous.id, "missing-id"],
+    validFrom: "2026-11-18T00:00:00.000Z",
+  })
+  await client.remember(previous)
+  const retired = await client.remember(replacement)
+
+  assert.deepEqual(retired, [previous.id])
+  assert.equal((await store.get(previous.id))?.validTo, "2026-11-18T00:00:00.000Z")
+  assert.equal((await store.get(replacement.id))?.title, "新约定")
 })

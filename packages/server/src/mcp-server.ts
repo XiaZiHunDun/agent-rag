@@ -168,6 +168,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     async (args) => {
       const projectId = args.projectId ?? defaultProjectId
       const scope = args.scope ?? (projectId ? "project" : "user")
+      if (scope === "project" && projectId === undefined) {
+        throw new Error("projectId is required when scope is project")
+      }
+      if (scope === "user" && args.projectId !== undefined) {
+        throw new Error("projectId must be omitted when scope is user")
+      }
       const hits = await service.recall({
         ownerId: requireOwner(),
         text: args.text,
@@ -226,6 +232,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     async (args) => {
       const projectId = args.projectId ?? defaultProjectId
       const scope = args.scope ?? (projectId ? "project" : "user")
+      if (scope === "project" && projectId === undefined) {
+        throw new Error("projectId is required when scope is project")
+      }
+      if (scope === "user" && args.projectId !== undefined) {
+        throw new Error("projectId must be omitted when scope is user")
+      }
       const record = await service.remember({
         ownerId: requireOwner(),
         kind: args.kind,

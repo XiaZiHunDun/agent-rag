@@ -690,3 +690,103 @@ test("mcp memory_remember rejects invalid kind and sensitivity", async () => {
     await server.close()
   }
 })
+
+function makeMcpService(): AgentRagService {
+  return new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+}
+
+test("mcp rejects malformed task tests and session facts", async () => {
+  const service = makeMcpService()
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const badTask = await client.callTool({
+      name: "memory_report_task",
+      arguments: {
+        taskId: "task-bad",
+        goal: "g",
+        summary: "s",
+        status: "completed",
+        projectId: "prj_mcp_validation",
+        tests: { passed: true },
+      },
+    })
+    assert.equal(badTask.isError, true)
+
+    const badSession = await client.callTool({
+      name: "memory_report_session",
+      arguments: {
+        sessionId: "session-bad",
+        summary: "s",
+        facts: [{ title: "", text: "x" }],
+      },
+    })
+    assert.equal(badSession.isError, true)
+    assert.equal((await service.stats()).total, 0)
+
+    const goodTask = await client.callTool({
+      name: "memory_report_task",
+      arguments: {
+        taskId: "task-good",
+        goal: "g",
+        summary: "s",
+        status: "completed",
+        projectId: "prj_mcp_validation",
+        tests: { command: "pnpm test", passed: true },
+      },
+    })
+    assert.notEqual(goodTask.isError, true)
+    assert.ok(textOf(goodTask).includes("\"written\": 1"))
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp enforces scope and projectId coherence", async () => {
+  const service = makeMcpService()
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const projectWithoutId = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "x", scope: "project" },
+    })
+    assert.equal(projectWithoutId.isError, true)
+
+    const userWithProjectId = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "x", scope: "user", projectId: "prj_ignored" },
+    })
+    assert.equal(userWithProjectId.isError, true)
+
+    const rememberUserWithProjectId = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "note",
+        title: "t",
+        text: "x",
+        scope: "user",
+        projectId: "prj_ignored",
+      },
+    })
+    assert.equal(rememberUserWithProjectId.isError, true)
+    assert.equal((await service.stats()).total, 0)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})

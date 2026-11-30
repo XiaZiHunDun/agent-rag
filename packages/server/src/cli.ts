@@ -51,6 +51,7 @@ interface CliValues {
   readonly "max-chars"?: string
   readonly "min-confidence"?: string
   readonly confidence?: string
+  readonly supersedes?: readonly string[]
   readonly "valid-from"?: string
   readonly "valid-to"?: string
   readonly facts?: string
@@ -139,6 +140,8 @@ remember options:
   --tag <tag>             Repeatable; trimmed, deduped, empty rejected
   --sensitivity <level>   normal|private|secret
   --confidence <n>        Number in 0..1 (default: 0.8)
+  --supersedes <id>       Mark an existing record in the same scope as replaced;
+                          repeat for multiple ids
   --valid-from <ISO>      ISO timestamp; must be earlier than --valid-to
   --valid-to <ISO>        ISO timestamp
   --facts <json>          JSON object whose values are string, number,
@@ -384,13 +387,17 @@ async function commandMcp(values: CliValues): Promise<void> {
 
 async function commandResolve(values: CliValues): Promise<void> {
   const stores = await loadStores(values)
+  const projectRoots = parseProjectRoots(values)
   const localPath = values.path ?? values.project
   const identity = await stores.registry.resolve(
-    await enrichProjectLocator({
-      ...(values["remote-url"] === undefined ? {} : { remoteUrl: values["remote-url"] }),
-      ...(localPath === undefined ? {} : { localPath }),
-      ...(values.name === undefined ? {} : { name: values.name }),
-    }),
+    await enrichProjectLocator(
+      {
+        ...(values["remote-url"] === undefined ? {} : { remoteUrl: values["remote-url"] }),
+        ...(localPath === undefined ? {} : { localPath }),
+        ...(values.name === undefined ? {} : { name: values.name }),
+      },
+      projectRoots,
+    ),
   )
   console.log(JSON.stringify(identity, null, 2))
 }
@@ -1029,7 +1036,7 @@ async function commandRecall(values: CliValues, positionals: readonly string[]):
   const minConfidence = parseMinConfidence(values["min-confidence"])
   const limit = parseLimit(values.limit)
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
+  const projectId = await resolveProjectId(stores, values, parseProjectRoots(values))
   const service = createService(stores, values, projectId)
   const hits = await service.recall({
     ownerId,
@@ -1049,7 +1056,7 @@ async function commandInject(values: CliValues, positionals: readonly string[]):
   const maxChars = parseMaxChars(values["max-chars"])
   const ownerId = requireOwner(values)
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
+  const projectId = await resolveProjectId(stores, values, parseProjectRoots(values))
   const result = await collectInjection(stores.store, {
     ownerId,
     goal: values.goal ?? positionals.join(" "),
@@ -1087,7 +1094,7 @@ async function commandRemember(values: CliValues): Promise<void> {
   }
   const ownerId = requireOwner(values)
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
+  const projectId = await resolveProjectId(stores, values, parseProjectRoots(values))
   const service = createService(stores, values, projectId)
   const scope = values.scope ?? (projectId ? "project" : "user")
   if (scope !== "user" && scope !== "project") {
@@ -1101,6 +1108,7 @@ async function commandRemember(values: CliValues): Promise<void> {
     title: values.title,
     text: values.text,
     ...(values.tag === undefined ? {} : { tags: values.tag }),
+    ...(values.supersedes === undefined ? {} : { supersedes: values.supersedes }),
     ...(sensitivity === undefined ? {} : { sensitivity }),
     ...(confidence === undefined ? {} : { confidence }),
     ...(validFrom === undefined ? {} : { validFrom }),
@@ -1201,7 +1209,7 @@ async function commandForget(values: CliValues): Promise<void> {
 
   const ownerId = requireOwner(values)
   const stores = await loadStores(values)
-  const projectId = await resolveProjectId(stores, values)
+  const projectId = await resolveProjectId(stores, values, parseProjectRoots(values))
   if (values["dry-run"]) {
     const scope = projectId
       ? { scope: "project" as const, ownerId, projectId }
@@ -1269,6 +1277,7 @@ async function main(): Promise<void> {
     "max-chars": { type: "string" as const },
     "min-confidence": { type: "string" as const },
     confidence: { type: "string" as const },
+    supersedes: { type: "string" as const, multiple: true as const },
     "valid-from": { type: "string" as const },
     "valid-to": { type: "string" as const },
     facts: { type: "string" as const },
