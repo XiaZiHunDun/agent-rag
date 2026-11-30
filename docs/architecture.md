@@ -175,12 +175,25 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 
 ## 11. 存储与演进
 
-- **本地单用户**：`JsonTextStore`（原子写、启动重建索引），`projects.json` 保存项目身份。
+- **本地单用户**：`JsonTextStore`（跨进程文件锁 + 原子写、启动重建索引），`projects.json` 保存项目身份。
 - **共享/多用户**：`PostgresTextStore`（title/text/facts 值/tags 汇总进 tokenized `tsvector` + `simple` 配置，中文二元组可用），直接复用现有连接池。
 - **后续**：SQLite FTS5 适配、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 
 `TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats）是存储可替换的边界。
 `listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
+
+### 11.1 JSON 单文件写入限制
+
+`JsonTextStore` 的写操作（`upsert` / `upsertMany` / `delete` / `deleteScope`）会先获取
+`<file>.lock` 跨进程锁：获取失败时按固定间隔重试，超过超时时间报错；锁文件的 mtime
+或 `createdAt` 超过陈旧阈值（默认 30s）时，下一次写入可回收，用于清理进程崩溃留下的锁。
+持锁后先从磁盘重读最新快照，再应用本次变更，最后写临时文件并 `rename` 原子替换，避免
+两个进程/实例互相覆盖。
+
+`get` / `search` / `listAll` / `stats` 只读本进程内存，不加锁，也不会自动感知其他进程的
+写入；多进程场景下其他进程需要重新 `open` 才能看到最新数据。该锁只保证单文件写入不丢失
+更新，不提供跨文件事务、读一致性或高并发吞吐；多个进程长期共享同一 JSON 文件仍不推荐，
+并发写入频繁时应改用 `PostgresTextStore`（后续 SQLite FTS5 同理）。
 
 ## 12. 数据生命周期
 
@@ -199,7 +212,8 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 | 导出 / 导入 | 手动执行维护命令时 | `export --out`、`import --in` | 全部 scope；导入保留记录自带的 `ownerId` / `projectId` |
 
 **写入**：所有路径最终都落到 `TextMemoryStore.upsert` / `upsertMany`。`JsonTextStore`
-每次写入操作都整文件原子重写（临时文件 + rename），进程退出后仍在；`InMemoryTextStore`
+每次写入操作都先获取跨进程文件锁、从磁盘重读最新快照，再整文件原子重写（临时文件 +
+rename），锁文件在完成后删除，进程退出后数据仍在；`InMemoryTextStore`
 只存在于当前进程；`PostgresTextStore` 按 `id` 做行级 upsert。`supersedes` 指向的旧记录
 在新记录写入之后由 `retireSupersededRecords` 关闭有效期（写入 `validTo`），不是删除。
 
@@ -236,7 +250,7 @@ scope；它不经过 projector，不推进 checkpoint，也不触发 `supersedes
    `status=completed`；服务把它包装成 project scope 的投影事件。
 2. `TaskResultProjector` 产出 `task_summary`：`validFrom = occurredAt`、不设 `validTo`，
    `id` 由 scope + owner + project + taskId 稳定生成。
-3. `projectAndStore` 去重后 `upsertMany`，`JsonTextStore` 原子落盘；无 issue 时推进
+3. `projectAndStore` 去重后 `upsertMany`，`JsonTextStore` 持锁重读最新快照后原子落盘；无 issue 时推进
    checkpoint。响应返回 `written` 与 `recordIds`，记录立即可查。
 4. 之后的 `recall` / `inject` 能召回这条记录；`secret` 与已过期记录默认被过滤。
 5. 后续结论取代它时，在同一 scope 写入新记录并在 `supersedes` 中列出旧 `id`；旧记录
