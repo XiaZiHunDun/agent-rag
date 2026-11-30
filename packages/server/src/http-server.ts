@@ -98,6 +98,14 @@ function optionalBoolean(body: Record<string, unknown>, key: string): boolean | 
   return value
 }
 
+function queryBoolean(params: URLSearchParams, key: string): boolean | undefined {
+  if (!params.has(key)) return undefined
+  const value = params.get(key)
+  if (value === "true" || value === "1") return true
+  if (value === "false" || value === "0") return false
+  throw new HttpError(400, `invalid ${key}: expected true, false, 1, or 0`)
+}
+
 function optionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
   const value = body[key]
   if (value === undefined) return undefined
@@ -171,7 +179,15 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
         }
 
         if (request.method === "GET" && path === "/v1/stats") {
-          sendJson(response, 200, await service.stats())
+          const byKind = queryBoolean(url.searchParams, "byKind")
+          const bySource = queryBoolean(url.searchParams, "bySource")
+          const stats = await service.stats()
+          sendJson(response, 200, {
+            total: stats.total,
+            byScope: stats.byScope,
+            ...(byKind === true ? { byKind: stats.byKind ?? {} } : {}),
+            ...(bySource === true ? { bySource: stats.bySource ?? {} } : {}),
+          })
           return
         }
         if (request.method === "GET" && path === "/v1/projects") {

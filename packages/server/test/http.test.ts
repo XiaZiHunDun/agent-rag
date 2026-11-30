@@ -144,6 +144,72 @@ test("health stays public while other endpoints require the token", async () => 
   }
 })
 
+test("stats returns byKind and bySource only when query flags are true", async () => {
+  const app = await startServer()
+  try {
+    const wfxm = new AgentRagHttpClient({
+      baseUrl: app.baseUrl,
+      ownerId: "user-1",
+      client: "wfxm",
+    })
+    const dsh = new AgentRagHttpClient({
+      baseUrl: app.baseUrl,
+      ownerId: "user-1",
+      client: "dsh-wfxm",
+    })
+    await wfxm.remember({ scope: "user", kind: "note", title: "便签", text: "一条便签" })
+    await dsh.remember({
+      scope: "user",
+      kind: "decision",
+      title: "决定",
+      text: "一条决定",
+    })
+
+    const plainResponse = await fetch(`${app.baseUrl}/v1/stats`)
+    assert.equal(plainResponse.status, 200)
+    const plain = (await plainResponse.json()) as Record<string, unknown>
+    assert.equal(plain.total, 2)
+    assert.deepEqual(plain.byScope, { "user\u0000user-1\u0000": 2 })
+    assert.equal("byKind" in plain, false)
+    assert.equal("bySource" in plain, false)
+
+    const kindOnlyResponse = await fetch(`${app.baseUrl}/v1/stats?byKind=true`)
+    assert.equal(kindOnlyResponse.status, 200)
+    const kindOnly = (await kindOnlyResponse.json()) as Record<string, unknown>
+    assert.deepEqual(kindOnly.byKind, { note: 1, decision: 1 })
+    assert.equal("bySource" in kindOnly, false)
+
+    const sourceOnlyResponse = await fetch(`${app.baseUrl}/v1/stats?bySource=1`)
+    assert.equal(sourceOnlyResponse.status, 200)
+    const sourceOnly = (await sourceOnlyResponse.json()) as Record<string, unknown>
+    assert.deepEqual(sourceOnly.bySource, { wfxm: 1, "dsh-wfxm": 1 })
+    assert.equal("byKind" in sourceOnly, false)
+
+    const bothResponse = await fetch(
+      `${app.baseUrl}/v1/stats?byKind=1&bySource=true`,
+    )
+    assert.equal(bothResponse.status, 200)
+    const both = (await bothResponse.json()) as Record<string, unknown>
+    assert.deepEqual(both.byKind, { note: 1, decision: 1 })
+    assert.deepEqual(both.bySource, { wfxm: 1, "dsh-wfxm": 1 })
+
+    const disabledResponse = await fetch(
+      `${app.baseUrl}/v1/stats?byKind=false&bySource=0`,
+    )
+    assert.equal(disabledResponse.status, 200)
+    const disabled = (await disabledResponse.json()) as Record<string, unknown>
+    assert.equal("byKind" in disabled, false)
+    assert.equal("bySource" in disabled, false)
+
+    const invalidResponse = await fetch(`${app.baseUrl}/v1/stats?byKind=maybe`)
+    assert.equal(invalidResponse.status, 400)
+    const invalid = (await invalidResponse.json()) as { error: string }
+    assert.match(invalid.error, /byKind/)
+  } finally {
+    await app.close()
+  }
+})
+
 test("rejects invalid requests and forgets only the target scope", async () => {
   const app = await startServer()
   try {
