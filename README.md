@@ -117,8 +117,11 @@ agent-rag import --in ~/agent-rag-backup.jsonl
 `export` 默认导出全部记录；`--scope user|project`、`--source <client>`、
 `--since <time>`、`--until <time>` 可组合过滤（AND）。时间比较记录的 `createdAt`，
 闭区间；纯日期 `YYYY-MM-DD` 按**本机时区**解释：`--since` 取当天
-`00:00:00.000`，`--until` 取当天 `23:59:59.999`（含全天）。含时间或时区的值仍按
-`Date` 解析，非法日历日期（如 `2026-02-30`）会报错；`--since` 晚于 `--until`
+`00:00:00.000`，`--until` 取当天 `23:59:59.999`（含全天）。任何以 `YYYY-MM-DD`
+开头且后接 `T`、空格或字符串结束的值，都会先校验年月日（含闰年）；非法日期
+（如 `2026-02-30`、`2026-02-29T12:00:00+08:00`）报
+`invalid --since` / `invalid --until`（`not a valid calendar date`），以 1 退出且
+不写输出文件。其他可被 `Date` 解析的格式保持原行为；`--since` 晚于 `--until`
 也会报错。过滤后没有匹配记录时仍会写出空 JSONL 并以 0 退出，输出保持
 `{ "exported": N, "out": "..." }`；目标文件已存在时仍需 `--force` 覆盖。
 
