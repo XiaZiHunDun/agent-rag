@@ -162,6 +162,41 @@ function seedLocalDay(dir: string, dataDir: string): LocalDaySeed {
   return { prevDayLast, dayStart, dayNoon, dayEnd, nextStart }
 }
 
+interface InstantSeed {
+  readonly id: string
+  readonly createdAt: string
+}
+
+/** Import records with exact createdAt instants for date/time boundary tests. */
+function seedInstants(
+  dir: string,
+  dataDir: string,
+  fileName: string,
+  instants: readonly InstantSeed[],
+): MemoryRecord[] {
+  const records = instants.map(({ id, createdAt }) =>
+    createMemoryRecord({
+      id,
+      scope: "user",
+      ownerId: "user-1",
+      kind: "note",
+      title: id,
+      text: `${id} note`,
+      source: { kind: "manual", ref: "seed", client: "wfxm" },
+      createdAt,
+    }),
+  )
+  const seedFile = join(dir, fileName)
+  writeFileSync(
+    seedFile,
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  )
+  const imported = runCli("import", "--data-dir", dataDir, "--in", seedFile)
+  assert.equal(imported.status, 0, imported.stderr)
+  return records
+}
+
 function exportIds(dataDir: string, out: string, args: readonly string[]): string[] {
   return exportIdsInTz("Asia/Shanghai", dataDir, out, args)
 }
@@ -539,6 +574,184 @@ test("export rejects an invalid --timezone without writing the output file", () 
       assert.match(result.stderr, /expected an IANA time zone/)
       assert.equal(existsSync(out), false, "an invalid time zone must not create the file")
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export interprets offset-less date-times in --timezone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-datetime-zone-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedInstants(dir, dataDir, "datetime-seed.jsonl", [
+      { id: "mem-dt-before", createdAt: "2026-02-03T03:59:59.999Z" },
+      { id: "mem-dt-shanghai-start", createdAt: "2026-02-03T04:00:00.000Z" },
+      { id: "mem-dt-utc-start", createdAt: "2026-02-03T12:00:00.000Z" },
+      { id: "mem-dt-after", createdAt: "2026-02-03T12:00:00.001Z" },
+    ])
+    const since = "2026-2-3T12:00:00"
+
+    const shanghai = exportIdsInTz("UTC", dataDir, join(dir, "shanghai.jsonl"), [
+      "--since",
+      since,
+      "--timezone",
+      "Asia/Shanghai",
+    ])
+    assert.deepEqual(
+      shanghai.sort(),
+      ["mem-dt-shanghai-start", "mem-dt-utc-start", "mem-dt-after"].sort(),
+      "an offset-less time must be read in the explicit --timezone",
+    )
+
+    const utc = exportIdsInTz("Asia/Shanghai", dataDir, join(dir, "utc.jsonl"), [
+      "--since",
+      since,
+      "--timezone",
+      "UTC",
+    ])
+    assert.deepEqual(
+      utc.sort(),
+      ["mem-dt-utc-start", "mem-dt-after"].sort(),
+      "the same value in UTC must exclude the earlier Shanghai instant",
+    )
+
+    const processLocal = exportIdsInTz("Asia/Shanghai", dataDir, join(dir, "local.jsonl"), [
+      "--since",
+      since,
+    ])
+    assert.deepEqual(
+      processLocal.sort(),
+      shanghai,
+      "without --timezone an offset-less time must use the process local zone",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export parses ISO date-times with an explicit offset and single-digit parts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-offset-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedInstants(dir, dataDir, "offset-seed.jsonl", [
+      { id: "mem-offset-before", createdAt: "2026-02-03T03:59:59.999Z" },
+      { id: "mem-offset-exact", createdAt: "2026-02-03T04:00:00.000Z" },
+      { id: "mem-offset-after", createdAt: "2026-02-03T04:00:00.001Z" },
+    ])
+    const value = "2026-2-3T12:00:00+08:00"
+
+    const since = exportIdsInTz("UTC", dataDir, join(dir, "since.jsonl"), ["--since", value])
+    assert.deepEqual(
+      since.sort(),
+      ["mem-offset-exact", "mem-offset-after"].sort(),
+      "+08:00 must be subtracted from the wall clock to get the UTC instant",
+    )
+
+    const until = exportIdsInTz("UTC", dataDir, join(dir, "until.jsonl"), ["--until", value])
+    assert.deepEqual(
+      until.sort(),
+      ["mem-offset-before", "mem-offset-exact"].sort(),
+      "the explicit offset must also define the inclusive upper bound",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export rejects invalid ISO times and time offsets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-bad-datetime-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedInstants(dir, dataDir, "bad-datetime-seed.jsonl", [
+      { id: "mem-bad-datetime", createdAt: "2026-02-03T04:00:00.000Z" },
+    ])
+
+    const invalidTimes = [
+      "2026-02-03T24:00:00Z",
+      "2026-02-03T12:60:00Z",
+      "2026-02-03T12:00:60Z",
+      "2026-02-03T12:00:00.1234Z",
+      "2026-02-03 12",
+    ]
+    for (const [index, value] of invalidTimes.entries()) {
+      for (const flag of ["--since", "--until"] as const) {
+        const out = join(dir, `bad-time-${index}-${flag.slice(2)}.jsonl`)
+        const result = runCli("export", "--data-dir", dataDir, "--out", out, flag, value)
+        assert.equal(result.status, 1, `${flag} ${value} should exit 1`)
+        assert.ok(
+          result.stderr.includes(`invalid ${flag}: ${value} (not a valid time)`),
+          result.stderr,
+        )
+        assert.equal(existsSync(out), false, `${flag} ${value} must not create the file`)
+      }
+    }
+
+    const invalidOffsets = [
+      "2026-02-03T12:00:00+24:00",
+      "2026-02-03T12:00:00+08:60",
+      "2026-02-03T12:00:00+8:00",
+      "2026-02-03T12:00:00+0800",
+      "2026-02-03T12:00:00+08",
+    ]
+    for (const [index, value] of invalidOffsets.entries()) {
+      for (const flag of ["--since", "--until"] as const) {
+        const out = join(dir, `bad-offset-${index}-${flag.slice(2)}.jsonl`)
+        const result = runCli("export", "--data-dir", dataDir, "--out", out, flag, value)
+        assert.equal(result.status, 1, `${flag} ${value} should exit 1`)
+        assert.ok(
+          result.stderr.includes(`invalid ${flag}: ${value} (not a valid time offset)`),
+          result.stderr,
+        )
+        assert.equal(existsSync(out), false, `${flag} ${value} must not create the file`)
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export covers the whole America/Santiago spring-forward day", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-santiago-dst-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedInstants(dir, dataDir, "santiago-seed.jsonl", [
+      // 2026-09-05 23:59:59.999 local (UTC-04).
+      { id: "mem-santiago-prev", createdAt: "2026-09-06T03:59:59.999Z" },
+      // 2026-09-06 has no local midnight: clocks jump 00:00 -> 01:00 (UTC-03).
+      { id: "mem-santiago-first", createdAt: "2026-09-06T04:00:00.000Z" },
+      { id: "mem-santiago-noon", createdAt: "2026-09-06T15:00:00.000Z" },
+      { id: "mem-santiago-last", createdAt: "2026-09-07T02:59:59.999Z" },
+      // 2026-09-07 00:00 local (UTC-03), the first instant after the day.
+      { id: "mem-santiago-next", createdAt: "2026-09-07T03:00:00.000Z" },
+    ])
+
+    const ids = exportIdsInTz("UTC", dataDir, join(dir, "santiago.jsonl"), [
+      "--since",
+      "2026-9-6",
+      "--until",
+      "2026-9-6",
+      "--timezone",
+      "America/Santiago",
+    ])
+    assert.deepEqual(
+      ids.sort(),
+      ["mem-santiago-first", "mem-santiago-noon", "mem-santiago-last"].sort(),
+      "the missing midnight must not drop records and next midnight must be excluded",
+    )
+    assert.ok(!ids.includes("mem-santiago-prev"), "previous local day must be excluded")
+    assert.ok(!ids.includes("mem-santiago-next"), "next local day must be excluded")
+
+    const gapSince = exportIdsInTz("UTC", dataDir, join(dir, "santiago-gap.jsonl"), [
+      "--since",
+      "2026-9-6T00:00:00",
+      "--timezone",
+      "America/Santiago",
+    ])
+    assert.deepEqual(
+      gapSince.sort(),
+      ["mem-santiago-first", "mem-santiago-noon", "mem-santiago-last", "mem-santiago-next"].sort(),
+      "an offset-less time in the missing-midnight gap must resolve to the first real instant",
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
