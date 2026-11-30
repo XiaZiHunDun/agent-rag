@@ -138,8 +138,10 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
  * `BEGIN IMMEDIATE` transactions; readers use WAL, so the server and CLI can
  * share the file without the JSON snapshot's read-refresh dance. Search uses
  * the same unigram/bigram tokenizer as `TextIndex`; FTS5 BM25 ranks with the
- * title weighted 3x. Probe-only for now: ranking lacks the in-memory phrase
- * bonus, and `node:sqlite` requires Node's experimental SQLite module.
+ * title weighted 3x. Chinese bigram tokens already encode adjacency, so the
+ * in-memory exact-phrase bonus is not ported here (Top-10 matches on the bench
+ * corpus; see docs/architecture.md §11). Requires Node's experimental
+ * `node:sqlite` module.
  */
 export class SqliteTextStore implements TextMemoryStore {
   private readonly db: DatabaseSync

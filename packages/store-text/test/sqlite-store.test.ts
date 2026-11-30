@@ -84,6 +84,24 @@ test("retrieves Chinese text inside the requested project only", async () => {
   }
 })
 
+test("ranks the adjacent phrase above scattered single characters", async () => {
+  const store = await SqliteTextStore.open(file)
+  try {
+    await store.upsertMany([
+      record(p1, { title: "发布分支", text: "固定使用 release 分支。" }),
+      record(p1, { title: "发版检查", text: "发布前检查，分支固定为 release。" }),
+    ])
+
+    const hits = await store.search({ scope: p1, text: "发布分支", limit: 5 })
+    assert.deepEqual(
+      hits.map((hit) => hit.record.title),
+      ["发布分支", "发版检查"],
+    )
+  } finally {
+    store.close()
+  }
+})
+
 test("retrieves fact values but skips null", async () => {
   const store = await SqliteTextStore.open(file)
   try {
