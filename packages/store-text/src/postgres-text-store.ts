@@ -56,7 +56,24 @@ function iso(value: unknown): string | undefined {
   return String(value)
 }
 
+function presentFacts(value: unknown): MemoryFacts | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) {
+    return undefined
+  }
+  return value as MemoryFacts
+}
+
+function presentList<T>(value: unknown): readonly T[] | undefined {
+  if (value === null || value === undefined) return undefined
+  if (Array.isArray(value) && value.length === 0) return undefined
+  return value as readonly T[]
+}
+
 function rowToRecord(row: MemoryRow): MemoryRecord {
+  const facts = presentFacts(row.facts)
+  const tags = presentList<string>(row.tags)
+  const supersedes = presentList<string>(row.supersedes)
   return {
     id: row.id,
     schemaVersion: 1,
@@ -66,8 +83,8 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     kind: row.kind as MemoryRecord["kind"],
     title: row.title,
     text: row.text,
-    facts: (row.facts ?? {}) as MemoryFacts,
-    tags: (row.tags ?? []) as readonly string[],
+    ...(facts === undefined ? {} : { facts }),
+    ...(tags === undefined ? {} : { tags }),
     source: row.source as MemorySource,
     confidence: row.confidence,
     sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
@@ -75,7 +92,7 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     ...(iso(row.valid_to) === undefined ? {} : { validTo: iso(row.valid_to) }),
     createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
     updatedAt: iso(row.updated_at) ?? new Date(0).toISOString(),
-    supersedes: (row.supersedes ?? []) as readonly string[],
+    ...(supersedes === undefined ? {} : { supersedes }),
     checksum: row.checksum,
   }
 }
