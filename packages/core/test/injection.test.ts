@@ -102,3 +102,27 @@ test("single entries are clipped to the per-item limit", () => {
 test("exports the minimum context budget", () => {
   assert.equal(MIN_CONTEXT_MAX_CHARS, 200)
 })
+
+test("defaults maxChars to 2500 when omitted", () => {
+  const withoutBudget = buildMemoryContext({ user: [makeHit(profile)] })
+  const explicitDefault = buildMemoryContext({ user: [makeHit(profile)], maxChars: 2500 })
+  assert.deepEqual(withoutBudget, explicitDefault)
+})
+
+test("accepts the minimum maxChars boundary", () => {
+  const result = buildMemoryContext({ user: [makeHit(profile)], maxChars: 200 })
+  assert.ok(result.usedChars <= 200)
+})
+
+test("rejects invalid maxChars instead of clamping", () => {
+  for (const maxChars of [NaN, 200.5, 0, 51, 199, -1, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildMemoryContext({ user: [makeHit(profile)], maxChars }),
+      {
+        name: "RangeError",
+        message: "maxChars must be an integer >= 200",
+      },
+      `maxChars ${String(maxChars)} must be rejected`,
+    )
+  }
+})

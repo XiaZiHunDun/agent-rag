@@ -60,9 +60,18 @@ export interface TextMemoryStore {
   stats(): Promise<MemoryStoreStats>
 }
 
+/** Resolve the recall limit, rejecting invalid values instead of clamping. */
 export function resolveLimit(limit: number | undefined): number {
-  if (limit === undefined || !Number.isFinite(limit) || limit <= 0) return DEFAULT_MEMORY_LIMIT
-  return Math.min(Math.floor(limit), MAX_MEMORY_LIMIT)
+  if (limit === undefined) return DEFAULT_MEMORY_LIMIT
+  if (
+    typeof limit !== "number" ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_MEMORY_LIMIT
+  ) {
+    throw new RangeError(`limit must be an integer between 1 and ${MAX_MEMORY_LIMIT}`)
+  }
+  return limit
 }
 
 export function isExpired(record: MemoryRecord, now: string): boolean {

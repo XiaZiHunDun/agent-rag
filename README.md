@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 150 个测试
+pnpm test          # 159 个测试
 pnpm typecheck
 ```
 
@@ -64,8 +64,11 @@ MCP 客户端配置示例：
 
 `memory_context` 支持 `includeSensitive`，`maxChars` 必须是 >= 200 的整数；
 `memory_recall` 支持 `kinds`（按 `MemoryKind` 校验）、`tags`（any-of）、
-`minConfidence`、`includeSensitive` 与 `includeExpired`。`kinds` / `tags` 在
-service 层 trim 后去重，空元素仍报错，CLI、HTTP、MCP 行为一致。
+`minConfidence`、`includeSensitive` 与 `includeExpired`，`limit` 必须是 1..50
+的整数。非法 `maxChars` / `limit` 直接报错，不会静默截断或收敛到边界。
+`kinds` / `tags` 在 service 层 trim 后去重，空元素仍报错，CLI、HTTP、MCP 行为一致。
+嵌入式 SDK 复用核心层的同一校验：`AgentRagClient.inject()` 的非法 `maxChars` 与
+`AgentRagClient.recall()` 的非法 `limit` 同样抛 `RangeError`，而非静默调整。
 `memory_remember` 的 `kind` 与 `sensitivity` 会在写入前校验，非法值直接报错；
 写入的 `tags` 也由同一个 service 归一：trim、按首次出现去重，trim 后为空则拒绝，
 因此 `" release "` 写入后可直接用 `release` 召回。
