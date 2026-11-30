@@ -91,7 +91,14 @@ export function normalizeRemoteUrl(raw: string): string {
     if (parsed.port && !isDefaultPort(parsed.protocol, parsed.port)) {
       host = `${host}:${parsed.port}`
     }
-    path = decodeURIComponent(parsed.pathname)
+    try {
+      path = decodeURIComponent(parsed.pathname)
+    } catch (error) {
+      if (error instanceof URIError) {
+        throw new ProjectIdentityError([`cannot parse remoteUrl: ${value}`])
+      }
+      throw error
+    }
   } else {
     // scp-like syntax: [user@]host:path
     const match = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(value)

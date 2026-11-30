@@ -239,6 +239,27 @@ test("rejects invalid requests and forgets only the target scope", async () => {
   }
 })
 
+test("resolve rejects remoteUrls with malformed percent-encoding as HTTP 400", async () => {
+  const app = await startServer()
+  try {
+    for (const remoteUrl of [
+      "https://github.com/a/%zz",
+      "https://github.com/a/%E0%A4%A",
+    ]) {
+      const response = await fetch(`${app.baseUrl}/v1/projects/resolve`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ remoteUrl }),
+      })
+      assert.equal(response.status, 400, remoteUrl)
+      const body = (await response.json()) as { error: string }
+      assert.match(body.error, /cannot parse remoteUrl/)
+    }
+  } finally {
+    await app.close()
+  }
+})
+
 test("forget requires confirm:true over HTTP", async () => {
   const app = await startServer()
   try {
