@@ -329,8 +329,10 @@ agent-rag stats --by-kind --by-source
   指定的时区解释，默认**进程本地时区**：`--since` 取当天 `00:00:00.000`；
   `--until` 取**次日本地 `00:00` 起始减 1ms**，因此会包含当天全天，且在
   DST 当天 `23:59` 不存在或本地 `00:00` 缺失的时区仍覆盖完整本地日。
-- **ISO 日期时间** `YYYY-M-D[T|t|空格]HH:MM[:SS[.mmm]]`，可选 `Z` 或
-  `±HH:MM` 偏移；月、日、时、分、秒均允许 1-2 位。带偏移时按偏移计算
+- **ISO 日期时间** `YYYY-M-D[T|t|空格]HH:MM[:SS[.f+]]`，偏移支持 `Z`、`z`、
+  `±HH:MM`、`±HHMM`；月、日、时、分、秒均允许 1-2 位。小数秒 1 位及以上，
+  按毫秒截断/补齐（`.5`→500ms、`.1234`→123ms），与 `Date.parse` 一致；
+  `T24:00:00`（分、秒、毫秒均为 0）折算为次日 `00:00`。带偏移时按偏移计算
   （例如 `2026-2-3T12:00:00+08:00` 即 `2026-02-03T04:00:00.000Z`）；
   无偏移时按 `--timezone` 解释，未指定时使用进程本地时区。
 - 其他可被 `Date` 解析的格式保持原行为。
@@ -343,9 +345,9 @@ agent-rag stats --by-kind --by-source
 日期时间等），都会**先校验年月日（含闰年）**：`2026-02-30`、
 `2026-2-30t00:00:00Z`、`2026-02-29T12:00:00+08:00`、`2026-04-31T00:00:00Z`
 等非法日期报 `invalid --since` / `invalid --until`（`not a valid calendar date`），
-以 1 退出且不写输出文件。ISO 日期时间的非法时间或偏移分别报
-`not a valid time` / `not a valid time offset`。`--since` 晚于 `--until`
-也会报错。
+以 1 退出且不写输出文件。ISO 日期时间的非法时间或偏移（如 `T25:00`、
+`+25:00`、`+08:60`）分别报 `not a valid time` / `not a valid time offset`。
+`--since` 晚于 `--until` 也会报错。
 
 `--since`、`--until`、`--timezone` 只属于 `export`；`stats`、`recall`、`inject`、
 `remember`、`forget`、`purge`、`import` 等命令传入时会由参数解析报
@@ -538,7 +540,7 @@ CLI 进程的退出码约定如下：
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间。 |
-| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` / `invalid --timezone: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--source` 不能为空；`--timezone` 必须是合法 IANA 时区；`--since` / `--until` 接受纯日期、ISO 日期时间（可选 `Z` / `±HH:MM` 偏移）及其他 `Date` 可解析值。以 `YYYY-M-D` 开头的值先校验年月日（含闰年），再校验时间/偏移；纯日期和无偏移日期时间按 `--timezone`（默认本机时区）解释，`--until` 取次日本地 `00:00` 减 1ms。非法时报 `not a valid calendar date` / `not a valid time` / `not a valid time offset` / `expected an IANA time zone`，且不写文件。 |
+| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` / `invalid --timezone: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--source` 不能为空；`--timezone` 必须是合法 IANA 时区；`--since` / `--until` 接受纯日期、ISO 日期时间（偏移支持 `Z`/`z`/`±HH:MM`/`±HHMM`）及其他 `Date` 可解析值。以 `YYYY-M-D` 开头的值先校验年月日（含闰年），再校验时间/偏移；纯日期和无偏移日期时间按 `--timezone`（默认本机时区）解释，`--until` 取次日本地 `00:00` 减 1ms。非法时报 `not a valid calendar date` / `not a valid time` / `not a valid time offset` / `expected an IANA time zone`，且不写文件。 |
 | `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
 | `refusing to delete memory without --yes` | 整域删除未带确认。 | 先用 `--dry-run` 预览匹配条数，确认后加 `--yes`。 |
 

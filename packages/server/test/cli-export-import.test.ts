@@ -658,6 +658,94 @@ test("export parses ISO date-times with an explicit offset and single-digit part
   }
 })
 
+test("export treats extended ISO forms the same as their canonical spelling", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-iso-variants-"))
+  try {
+    const dataDir = join(dir, "data")
+    const cases = [
+      {
+        name: "compact-offset",
+        variant: "2026-02-03T12:00:00+0800",
+        canonical: "2026-02-03T04:00:00.000Z",
+      },
+      {
+        name: "lowercase-z",
+        variant: "2026-02-03T12:00:00z",
+        canonical: "2026-02-03T12:00:00.000Z",
+      },
+      {
+        name: "short-fraction",
+        variant: "2026-02-03T12:00:00.5Z",
+        canonical: "2026-02-03T12:00:00.500Z",
+      },
+      {
+        name: "long-fraction",
+        variant: "2026-02-03T12:00:00.1234Z",
+        canonical: "2026-02-03T12:00:00.123Z",
+      },
+      {
+        name: "end-of-day",
+        variant: "2026-02-03T24:00:00Z",
+        canonical: "2026-02-04T00:00:00.000Z",
+      },
+    ] as const
+
+    // A record 1ms before/after each canonical instant makes the inclusive
+    // bounds sensitive to a one-millisecond parsing difference.
+    const records = cases.flatMap(({ name, canonical }) => {
+      const instant = Date.parse(canonical)
+      return [
+        { id: `mem-${name}-before`, createdAt: new Date(instant - 1).toISOString() },
+        { id: `mem-${name}-exact`, createdAt: new Date(instant).toISOString() },
+        { id: `mem-${name}-after`, createdAt: new Date(instant + 1).toISOString() },
+      ]
+    })
+    seedInstants(dir, dataDir, "iso-variants-seed.jsonl", records)
+
+    for (const { name, variant, canonical } of cases) {
+      const sinceVariant = exportIdsInTz("UTC", dataDir, join(dir, `${name}-since-variant.jsonl`), [
+        "--since",
+        variant,
+      ])
+      const sinceCanonical = exportIdsInTz(
+        "UTC",
+        dataDir,
+        join(dir, `${name}-since-canonical.jsonl`),
+        ["--since", canonical],
+      )
+      assert.deepEqual(
+        sinceVariant.sort(),
+        sinceCanonical.sort(),
+        `${variant} --since must match ${canonical}`,
+      )
+      assert.ok(sinceVariant.includes(`mem-${name}-exact`), `${variant} must include its instant`)
+      assert.ok(sinceVariant.includes(`mem-${name}-after`), `${variant} must include after`)
+      assert.ok(!sinceVariant.includes(`mem-${name}-before`), `${variant} must exclude before`)
+
+      const untilVariant = exportIdsInTz("UTC", dataDir, join(dir, `${name}-until-variant.jsonl`), [
+        "--until",
+        variant,
+      ])
+      const untilCanonical = exportIdsInTz(
+        "UTC",
+        dataDir,
+        join(dir, `${name}-until-canonical.jsonl`),
+        ["--until", canonical],
+      )
+      assert.deepEqual(
+        untilVariant.sort(),
+        untilCanonical.sort(),
+        `${variant} --until must match ${canonical}`,
+      )
+      assert.ok(untilVariant.includes(`mem-${name}-exact`), `${variant} must include its instant`)
+      assert.ok(untilVariant.includes(`mem-${name}-before`), `${variant} must include before`)
+      assert.ok(!untilVariant.includes(`mem-${name}-after`), `${variant} must exclude after`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("export rejects invalid ISO times and time offsets", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-bad-datetime-"))
   try {
@@ -667,10 +755,12 @@ test("export rejects invalid ISO times and time offsets", () => {
     ])
 
     const invalidTimes = [
-      "2026-02-03T24:00:00Z",
+      "2026-02-03T25:00:00Z",
+      "2026-02-03T24:00:01Z",
+      "2026-02-03T24:01:00Z",
+      "2026-02-03T24:00:00.001Z",
       "2026-02-03T12:60:00Z",
       "2026-02-03T12:00:60Z",
-      "2026-02-03T12:00:00.1234Z",
       "2026-02-03 12",
     ]
     for (const [index, value] of invalidTimes.entries()) {
@@ -688,10 +778,11 @@ test("export rejects invalid ISO times and time offsets", () => {
 
     const invalidOffsets = [
       "2026-02-03T12:00:00+24:00",
+      "2026-02-03T12:00:00+25:00",
       "2026-02-03T12:00:00+08:60",
       "2026-02-03T12:00:00+8:00",
-      "2026-02-03T12:00:00+0800",
       "2026-02-03T12:00:00+08",
+      "2026-02-03T12:00:00+08000",
     ]
     for (const [index, value] of invalidOffsets.entries()) {
       for (const flag of ["--since", "--until"] as const) {

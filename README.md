@@ -124,17 +124,20 @@ agent-rag import --in ~/agent-rag-backup.jsonl
   解释，默认使用**进程本地时区**：`--since` 取当天 `00:00:00.000`；`--until`
   取**次日本地 `00:00` 起始减 1ms**（含全天，且 DST 当天 `23:59` 不存在或
   本地 `00:00` 缺失时仍正确）。
-- **ISO 日期时间** `YYYY-M-D[T|t|空格]HH:MM[:SS[.mmm]]`，可选 `Z` 或 `±HH:MM`
-  偏移；月、日、时、分、秒均允许 1-2 位。带偏移按偏移计算；无偏移按
-  `--timezone` 解释（默认进程本地时区）。例如
+- **ISO 日期时间** `YYYY-M-D[T|t|空格]HH:MM[:SS[.f+]]`，偏移支持 `Z`、`z`、
+  `±HH:MM`、`±HHMM`；月、日、时、分、秒均允许 1-2 位。小数秒 1 位及以上，
+  按毫秒截断/补齐（`.5`→500ms、`.1234`→123ms），与 `Date.parse` 一致；
+  `T24:00:00`（分、秒、毫秒均为 0）折算为次日 `00:00`。带偏移按偏移计算；
+  无偏移按 `--timezone` 解释（默认进程本地时区）。例如
   `2026-2-3T12:00:00+08:00` 等价于 `2026-02-03T04:00:00.000Z`。
 - 其他可被 `Date` 解析的格式保持原行为。
 
 任何以 `YYYY-M-D` 开头且后接 `T`、`t`、空格或字符串结束的值，都会先校验年月日
 （含闰年）；非法日期（如 `2026-02-30`、`2026-2-30t00:00:00Z`、
 `2026-02-29T12:00:00+08:00`）报 `invalid --since` / `invalid --until`
-（`not a valid calendar date`）；非法时间/偏移分别报 `not a valid time` /
-`not a valid time offset`，均以 1 退出且不写输出文件；非法时区报
+（`not a valid calendar date`）；非法时间/偏移（如 `T25:00`、`+25:00`、
+`+08:60`）分别报 `not a valid time` / `not a valid time offset`，均以 1 退出且
+不写输出文件；非法时区报
 `invalid --timezone`。显式 `--timezone` 用 Intl 计算，同一参数在不同机器上结果
 一致。`--since` 晚于 `--until` 也会报错。`--since`、`--until`、`--timezone`
 只属于 `export`，`stats`、`recall` 等其他命令传入会报 `Unknown option` 并以 1
