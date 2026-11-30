@@ -2,9 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-import { InMemoryProjectRegistry } from "@agent-rag/core"
+import {
+  InMemoryProjectRegistry,
+  type MemoryHit,
+  type MemoryQuery,
+} from "@agent-rag/core"
 import { InMemoryTextStore } from "@agent-rag/store-text"
-import { createMcpServer } from "../src/mcp-server.ts"
+import { createMcpServer, type McpMemoryBackend } from "../src/mcp-server.ts"
 import { AgentRagService } from "../src/service.ts"
 
 function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
@@ -53,6 +57,15 @@ test("mcp server exposes memory tools and shares the service state", async () =>
       "memory_stats",
       "project_resolve",
     ])
+
+    const recallTool = tools.find((tool) => tool.name === "memory_recall")
+    assert.ok(recallTool)
+    const kindsSchema = (
+      recallTool.inputSchema as {
+        properties?: { kinds?: { items?: { enum?: string[] } } }
+      }
+    ).properties?.kinds
+    assert.ok(kindsSchema?.items?.enum?.includes("note"))
 
     const context = await client.callTool({
       name: "memory_context",
@@ -325,6 +338,65 @@ test("mcp rejects an invalid memory kind", async () => {
     })
     assert.equal(result.isError, true)
     assert.match(textOf(result), /invalid enum value|invalid/i)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+test("mcp rejects an invalid memory kind before reaching the service", async () => {
+  class CapturingStore extends InMemoryTextStore {
+    searchCalls = 0
+
+    override async search(query: MemoryQuery): Promise<readonly MemoryHit[]> {
+      this.searchCalls += 1
+      return super.search(query)
+    }
+  }
+
+  const store = new CapturingStore()
+  const service = new AgentRagService({
+    store,
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  let recallCalls = 0
+  const capturingService: McpMemoryBackend = {
+    inject: (request) => service.inject(request),
+    recall: async (request) => {
+      recallCalls += 1
+      return service.recall(request)
+    },
+    remember: (request) => service.remember(request),
+    reportTask: (request) => service.reportTask(request),
+    reportSession: (request) => service.reportSession(request),
+    resolveProject: (locator) => service.resolveProject(locator),
+    stats: () => service.stats(),
+  }
+  const server = createMcpServer({ service: capturingService, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const invalid = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布", kinds: ["not-a-kind"] },
+    })
+    assert.equal(invalid.isError, true)
+    assert.match(textOf(invalid), /invalid kind/)
+    assert.equal(recallCalls, 0, "schema rejection must not call the service")
+    assert.equal(store.searchCalls, 0, "schema rejection must not reach the store")
+
+    const trimmed = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布", kinds: [" note "] },
+    })
+    assert.notEqual(trimmed.isError, true)
+    assert.equal(recallCalls, 1)
+    assert.equal(store.searchCalls, 1)
   } finally {
     await client.close()
     await server.close()

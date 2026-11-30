@@ -50,6 +50,14 @@ export interface McpServerOptions {
 
 const factValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const memoryKindSchema = z.enum(MEMORY_KINDS)
+const recallKindSchema = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim() : value),
+  z.enum(MEMORY_KINDS, {
+    errorMap: (_issue, ctx) => ({
+      message: `invalid kind: ${String(ctx.data)} (expected one of ${MEMORY_KINDS.join("|")})`,
+    }),
+  }),
+)
 const projectLocatorSchema = z.object({
   remoteUrl: z.string().optional().describe("Git remote URL; preferred stable anchor"),
   localPath: z.string().optional().describe("Absolute path to the repository"),
@@ -140,9 +148,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         projectId: z.string().optional(),
         limit: z.number().int().positive().max(50).optional(),
         kinds: z
-          .array(z.string())
+          .array(recallKindSchema)
           .optional()
-          .describe("Filter by memory kind; any-of. Values are trimmed and deduplicated"),
+          .describe(
+            "Filter by memory kind; any-of. Each value is trimmed and must be a known kind; duplicates are removed",
+          ),
         tags: z
           .array(z.string())
           .min(1)
