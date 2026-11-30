@@ -239,6 +239,187 @@ test("rejects invalid requests and forgets only the target scope", async () => {
   }
 })
 
+test("forget requires confirm:true over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    await client.remember({ scope: "user", kind: "note", title: "保留", text: "记忆保留" })
+
+    const requests: Record<string, unknown>[] = [
+      { ownerId: "user-1" },
+      { id: "missing-id" },
+      { source: "wfxm" },
+      { ownerId: "user-1", confirm: false },
+    ]
+    for (const body of requests) {
+      const response = await fetch(`${app.baseUrl}/v1/forget`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      assert.equal(response.status, 400, JSON.stringify(body))
+      const payload = (await response.json()) as { error: string }
+      assert.match(payload.error, /confirm/)
+    }
+
+    assert.equal((await client.recall({ text: "记忆" })).length, 1)
+  } finally {
+    await app.close()
+  }
+})
+
+test("forget by id deletes exactly one record over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    const first = await client.remember({
+      scope: "user",
+      kind: "note",
+      title: "第一条",
+      text: "第一条记忆",
+    })
+    await client.remember({
+      scope: "user",
+      kind: "note",
+      title: "第二条",
+      text: "第二条记忆",
+    })
+
+    const response = await fetch(`${app.baseUrl}/v1/forget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: first.id, confirm: true }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { deleted: 1 })
+
+    const hits = await client.recall({ text: "记忆" })
+    assert.deepEqual(hits.map((hit) => hit.record.title), ["第二条"])
+
+    const again = await fetch(`${app.baseUrl}/v1/forget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: first.id, confirm: true }),
+    })
+    assert.equal(again.status, 200)
+    assert.deepEqual(await again.json(), { deleted: 0 })
+  } finally {
+    await app.close()
+  }
+})
+
+test("forget by source deletes matches across user and project scopes", async () => {
+  const app = await startServer()
+  try {
+    const wfxm = new AgentRagHttpClient({
+      baseUrl: app.baseUrl,
+      ownerId: "user-1",
+      client: "wfxm",
+    })
+    const dsh = new AgentRagHttpClient({
+      baseUrl: app.baseUrl,
+      ownerId: "user-1",
+      client: "dsh-wfxm",
+    })
+    const project = await wfxm.resolveProject({ name: "forget-source" })
+    await wfxm.remember({
+      scope: "user",
+      kind: "note",
+      title: "wfxm 用户",
+      text: "用户记忆",
+    })
+    await wfxm.remember({
+      scope: "project",
+      projectId: project.projectId,
+      kind: "note",
+      title: "wfxm 项目",
+      text: "项目记忆",
+    })
+    await dsh.remember({
+      scope: "user",
+      kind: "note",
+      title: "dsh 用户",
+      text: "用户记忆",
+    })
+
+    const response = await fetch(`${app.baseUrl}/v1/forget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source: "wfxm", confirm: true }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { deleted: 2 })
+
+    assert.deepEqual(
+      (await wfxm.recall({ text: "记忆" })).map((hit) => hit.record.title),
+      ["dsh 用户"],
+    )
+    assert.equal((await wfxm.recall({ projectId: project.projectId, text: "记忆" })).length, 0)
+    assert.deepEqual(
+      (await dsh.recall({ text: "记忆" })).map((hit) => hit.record.title),
+      ["dsh 用户"],
+    )
+  } finally {
+    await app.close()
+  }
+})
+
+test("forget rejects id and source together over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const client = new AgentRagHttpClient({ baseUrl: app.baseUrl, ownerId: "user-1" })
+    const record = await client.remember({
+      scope: "user",
+      kind: "note",
+      title: "保留",
+      text: "记忆保留",
+    })
+
+    const response = await fetch(`${app.baseUrl}/v1/forget`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: record.id, source: "wfxm", confirm: true }),
+    })
+    assert.equal(response.status, 400)
+    const payload = (await response.json()) as { error: string }
+    assert.match(payload.error, /mutually exclusive/)
+    assert.equal((await client.recall({ text: "记忆" })).length, 1)
+  } finally {
+    await app.close()
+  }
+})
+
+test("SDK forget sends confirm and supports id and source", async () => {
+  const app = await startServer()
+  try {
+    const writer = new AgentRagHttpClient({
+      baseUrl: app.baseUrl,
+      ownerId: "user-1",
+      client: "wfxm",
+    })
+    const first = await writer.remember({
+      scope: "user",
+      kind: "note",
+      title: "第一条",
+      text: "第一条记忆",
+    })
+    await writer.remember({
+      scope: "user",
+      kind: "note",
+      title: "第二条",
+      text: "第二条记忆",
+    })
+
+    // Id/source forget is global, so the client needs no owner for it.
+    const forgetter = new AgentRagHttpClient({ baseUrl: app.baseUrl })
+    assert.equal(await forgetter.forget({ id: first.id }), 1)
+    assert.equal(await forgetter.forget({ source: "wfxm" }), 1)
+    assert.equal((await writer.recall({ text: "记忆" })).length, 0)
+  } finally {
+    await app.close()
+  }
+})
+
 test("recall trims and deduplicates kinds and tags over HTTP", async () => {
   const app = await startServer()
   try {

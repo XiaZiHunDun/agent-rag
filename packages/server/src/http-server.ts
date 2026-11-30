@@ -370,14 +370,31 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
         }
 
         if (request.method === "POST" && path === "/v1/forget") {
-          const deleted = await service.forget({
-            ...(optionalString(body, "ownerId") === undefined
-              ? {}
-              : { ownerId: optionalString(body, "ownerId") }),
-            ...(optionalString(body, "projectId") === undefined
-              ? {}
-              : { projectId: optionalString(body, "projectId") }),
-          })
+          if (optionalBoolean(body, "confirm") !== true) {
+            throw new HttpError(400, "confirm must be true")
+          }
+
+          const id = optionalString(body, "id")
+          const source = optionalString(body, "source")
+          if (id !== undefined && source !== undefined) {
+            throw new HttpError(400, "id and source are mutually exclusive")
+          }
+
+          let deleted: number
+          if (id !== undefined) {
+            deleted = await service.forgetRecord(id)
+          } else if (source !== undefined) {
+            deleted = await service.forgetBySource(source)
+          } else {
+            deleted = await service.forget({
+              ...(optionalString(body, "ownerId") === undefined
+                ? {}
+                : { ownerId: optionalString(body, "ownerId") }),
+              ...(optionalString(body, "projectId") === undefined
+                ? {}
+                : { projectId: optionalString(body, "projectId") }),
+            })
+          }
           sendJson(response, 200, { deleted })
           return
         }
