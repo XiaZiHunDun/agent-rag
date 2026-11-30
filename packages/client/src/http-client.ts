@@ -48,7 +48,8 @@ export interface AgentRagHealth {
   readonly ok: boolean
   readonly name: string
   readonly version: string
-  readonly total: number
+  /** Present only when the server has no token configured or the request is authenticated. */
+  readonly total?: number
 }
 
 /** Three mutually exclusive forget targets: one id, one source, or a scope. */
