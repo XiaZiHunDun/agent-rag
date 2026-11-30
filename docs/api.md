@@ -350,7 +350,7 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 | `inject` | 生成可注入的上下文块 |
 | `stats [--by-kind] [--by-source]` | 输出记录计数 |
 | `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--timezone <IANA>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
-| `import --in <path>` | 从 JSONL 按 id 幂等导入 |
+| `import --in <path> [--force]` | 从 JSONL 按 id + checksum 导入；冲突默认整批不写入，`--force` 覆盖 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
 | `purge --expired [--dry-run] [--yes]` | 删除 `validTo` 已过期的记录（跨作用域） |
 
@@ -523,22 +523,30 @@ agent-rag export --out ~/agent-rag-backup.jsonl --force
 成功时输出 `{ "exported": N, "out": "..." }`（JSON）。过滤后没有匹配记录时
 `exported` 为 `0`，仍会写出空 JSONL 文件并以退出码 0 结束。
 
-### `import --in <path>`
+### `import --in <path> [--force]`
 
-逐行读取 JSONL，每条记录先做完整校验，再按 `id` 执行 upsert：
+逐行读取 JSONL，先完整校验所有行，再在**写入前**逐条与目标库按 `id` 比对：
 
-- 相同 `id` 重复导入只会更新同一条记录，不会产生重复数据；
-- 文件内同一 `id` 出现多次时，后面的行覆盖前面的行；
+- 目标库没有该 `id`：新增，计入 `imported`；
+- 同 `id` 且 `checksum` 相同：视为重复导入，跳过，计入 `skipped`；
+- 同 `id` 但 `checksum` 不同：冲突；
+  - 默认（不带 `--force`）只要有冲突就**整体不写入**，stderr 报冲突数量与
+    示例（记录 id 及双方 checksum），退出码 `1`；
+  - 带 `--force` 时覆盖冲突记录，计入 `overwritten`。
+- 记录没有 `checksum` 时按 `title` / `text` / `facts` 计算，兼容旧备份；
+- 文件内同一 `id` 出现多次时，后面的行覆盖前面的行，只按最终一条比对；
 - 空行忽略；
 - 任意一行非法（JSON 解析失败或字段校验失败）时，以
   `第 N 行: 原因` 报错并以非 0 退出，**整批不写入**（N 为原始 1-based 行号）。
 
 ```bash
 agent-rag import --in ~/agent-rag-backup.jsonl
+agent-rag import --in ~/agent-rag-backup.jsonl --force
 ```
 
-成功时输出 `{ "imported": N, "in": "..." }`（JSON）。导入不校验记录是否属于当前
-`--owner`，备份中的 `ownerId` / `projectId` 原样保留，便于跨机器迁移。
+成功时输出 `{ "imported": N, "skipped": N, "overwritten": N }`（JSON），其中
+`imported` 只统计新增记录；`overwritten` 在未带 `--force` 时为 `0`。导入不校验
+记录是否属于当前 `--owner`，备份中的 `ownerId` / `projectId` 原样保留，便于跨机器迁移。
 
 ### `forget`
 
@@ -612,7 +620,7 @@ agent-rag purge --expired --dry-run --yes
 
 ### export / import 快速示例
 
-四条常用命令：
+五条常用命令：
 
 ```bash
 # 1) 导出全部记录（目标文件不存在时创建）
@@ -622,22 +630,25 @@ agent-rag export --out ~/agent-rag-backup.jsonl
 agent-rag export --out ~/agent-rag-2026.jsonl \
   --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
 
-# 3) 从备份按 id 幂等导入（先整批校验，失败则不写入）
+# 3) 从备份导入（先整批校验并比对 id/checksum，冲突或非法行则不写入）
 agent-rag import --in ~/agent-rag-backup.jsonl
 
-# 4) 目标文件已存在时显式覆盖（注意：--force 只属于 export）
+# 4) 导入时覆盖同 id 不同 checksum 的冲突记录
+agent-rag import --in ~/agent-rag-backup.jsonl --force
+
+# 5) 导出目标文件已存在时显式覆盖
 agent-rag export --out ~/agent-rag-backup.jsonl --force
 ```
 
 命令成功时分别输出 `{ "exported": N, "out": "..." }` 与
-`{ "imported": N, "in": "..." }`（JSON）。
+`{ "imported": N, "skipped": N, "overwritten": N }`（JSON）。
 
 JSONL 每一行是一个完整的 `MemoryRecord` JSON 对象：记录按 `id` 排序，一行一条，
 文件以换行结尾。每行的关键字段：
 
 | 字段 | 说明 |
 | --- | --- |
-| `id` | 记录唯一 id；导入时按它幂等 upsert，相同 `id` 只更新同一条 |
+| `id` | 记录唯一 id；导入时按 `id` + `checksum` 判断新增、跳过或冲突 |
 | `schemaVersion` | 记录结构版本，当前固定为 `1` |
 | `scope` | `user` 或 `project` |
 | `ownerId` | 所属用户；project scope 下为工作区/租户 owner |
@@ -652,8 +663,10 @@ JSONL 每一行是一个完整的 `MemoryRecord` JSON 对象：记录按 `id` �
 | `facts` / `tags` / `supersedes` / `checksum` | 可选：结构化槽位、标签、被替代记录 id、内容校验和 |
 
 导入时每行都必须是完整合法记录：空行忽略；任意一行非法（JSON 解析失败或字段
-校验失败）会以 `第 N 行: 原因` 报错并以非 0 退出，**整批不写入**。导入不按
-`--owner` 过滤，备份中的 `ownerId` / `projectId` 原样保留，便于跨机器迁移。
+校验失败）会以 `第 N 行: 原因` 报错并以非 0 退出，**整批不写入**。写入前还会
+按 `id` 与目标库比对 `checksum`：相同则跳过，不同则视为冲突，默认整批不写入，
+只有带 `--force` 才覆盖。导入不按 `--owner` 过滤，备份中的 `ownerId` /
+`projectId` 原样保留，便于跨机器迁移。
 
 ## 错误码与排查
 
@@ -664,7 +677,7 @@ CLI 进程的退出码约定如下：
 | 退出码 | 含义 |
 | --- | --- |
 | `0` | 成功。命令正常完成；未带 `--yes` 或带 `--dry-run` 的预览类命令也属于成功。 |
-| `1` | 执行失败。CLI 捕获到错误后，在 stderr 以 `[agent-rag] ` 前缀输出原因，并把退出码置为 1。参数缺失/非法、未知命令、记录不存在、JSONL 校验失败、文件或目录无权限等目前都归入这一档。 |
+| `1` | 执行失败。CLI 捕获到错误后，在 stderr 以 `[agent-rag] ` 前缀输出原因，并把退出码置为 1。参数缺失/非法、未知命令、记录不存在、JSONL 校验失败、导入冲突（未带 `--force`）、文件或目录无权限等目前都归入这一档。 |
 | `2` | 用法错误（预留档位）。约定用于未知命令、未知选项、缺少必填参数等“调用方式不对”的情况，便于脚本把它和运行期失败区分开。 |
 
 > 当前 `0.1.0` 实现中，用法错误与运行期错误一样由入口的 `main().catch` 统一设为
@@ -680,8 +693,9 @@ CLI 进程的退出码约定如下：
 | --- | --- | --- |
 | `memory not found: <id>` | `forget --id <id>` 指定的记录不存在。 | id 全局唯一，先确认 id 没有多余空白；再用 `agent-rag stats` 或 `agent-rag export --out <path>` 核对记录是否在预期的 store 中。注意 `--data-dir`、`--store`、`AGENT_RAG_HOME` 是否指向同一份数据。 |
 | `第 N 行: <原因>`（invalid JSONL） | `import --in <path>` 的 JSONL 第 N 行不是合法 JSON，或缺少/写错必填字段。 | N 是原始文件中的 1-based 行号，空行会被跳过但行号仍按原文件计算。修正该行，或重新 `export` 生成备份后再导入。校验在写入前完成，失败时整批不写入。 |
+| `import conflict: <N> record(s) already exist with a different checksum; example: <id> (existing <checksum>, incoming <checksum>); use --force to overwrite` | `import` 发现同 `id` 记录在目标库中已存在，但 `checksum` 不同；未带 `--force`。 | 先确认是否应覆盖该记录：保留目标库内容就改用新的 `id` 或先 `export` 备份；确认覆盖则重新执行并加 `--force`。默认情况下冲突会让整批导入不写入，目标库不会只写入一部分。 |
 | `EACCES: permission denied, open '<path>'` | 数据目录、导出目标或导入源文件没有读写权限。 | 检查路径属主与权限（`ls -l`、`namei -l <path>`）；确保 CLI 运行用户与数据目录属主一致，避免用 `sudo` 运行后留下 root 属主的文件；必要时修正 `chmod` / `chown`。 |
-| `refusing to overwrite existing file: <path> (use --force)` | `export --out` 的目标文件已存在。 | 换一个输出路径，或确认后加 `--force` 覆盖；`--force` 只属于 `export`。 |
+| `refusing to overwrite existing file: <path> (use --force)` | `export --out` 的目标文件已存在。 | 换一个输出路径，或确认后加 `--force` 覆盖；`export` 的 `--force` 控制目标文件，`import` 的 `--force` 控制同 id 冲突记录。 |
 | `owner is required: pass --owner <id> or set AGENT_RAG_OWNER_ID` | 命令需要 owner，但没有传 `--owner`。 | 补 `--owner <id>`，或设置 `AGENT_RAG_OWNER_ID`；多助手复用时所有助手应使用同一个 owner。 |
 | `unknown command: <cmd>` | 子命令拼写错误，或把选项放在了命令位置。 | `agent-rag --help` 查看命令列表；命令必须是第一个参数，例如 `agent-rag stats --by-source`。 |
 | `Unknown option '--x'` / `Option '--x' argument missing` | 选项名拼错、需要值的选项没有跟值，或把 `--since` / `--until` / `--timezone` 用在了 `export` 以外的命令。 | 对照 `agent-rag --help`；这三个时间选项仅 `export` 接受；含空格的值要加引号；以 `-` 开头的参数可放在 `--` 之后作为位置参数。 |
@@ -703,8 +717,10 @@ CLI 进程的退出码约定如下：
 3. **确认数据位置**：默认 `~/.agent-rag/`，`--data-dir` 与 `AGENT_RAG_HOME` 可覆盖；
    `--store memory` 是进程内存储，进程结束即丢失，排查“写完就没了”时先确认是否
    误用了内存 store。
-4. **先备份再导入/删除**：`export --out` 生成 JSONL 备份；`import` 按 id 幂等，
-   非法行会让整批回滚；`forget` / `purge` 先用 `--dry-run` 预览，再加 `--yes`。
+4. **先备份再导入/删除**：`export --out` 生成 JSONL 备份；`import` 按 id +
+   checksum 比对，checksum 相同会跳过，不同则视为冲突并默认整批不写入（确认
+   覆盖加 `--force`），非法行同样让整批回滚；`forget` / `purge` 先用 `--dry-run`
+   预览，再加 `--yes`。
 5. **HTTP 侧看状态码**：`400` 参数/记录校验失败、`401` token 缺失或错误、`404`
    路径不存在、`405` 方法不支持、`413` 请求体超过 1 MB、`500` 内部错误（详情只写
    服务端日志）。HTTP 响应体形如 `{ "error": "message" }`。

@@ -5,6 +5,7 @@ import {
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   isExpired,
+  memoryChecksum,
   recordMatchesScope,
   type MemoryFacts,
   type MemoryKind,
@@ -87,6 +88,7 @@ Commands:
   stats                   Print record counts by scope, kind or source
   export --out <path>     Export all memory records as JSONL
   import --in <path>      Import memory records from a JSONL file
+                          (add --force to overwrite conflicting ids)
 
 Common options:
   --owner <id>            Canonical user id (or AGENT_RAG_OWNER_ID)
@@ -183,8 +185,14 @@ export options:
 
 import options:
   --in <path>             Source JSONL file (required)
-                          Records are upserted by id; an invalid line aborts
-                          the whole import without writing anything.
+  --force                 Overwrite records whose id already exists with a
+                          different checksum
+                          Before writing, every record is compared by id with
+                          the target store. A matching checksum is a duplicate
+                          and is skipped; a different checksum is a conflict.
+                          Without --force, any conflict aborts the whole import
+                          without writing anything and exits 1. An invalid line
+                          also aborts the import without writing.
 
 Examples:
   agent-rag mcp --owner user_me --project ~/projects/agent-rag
@@ -752,6 +760,18 @@ async function commandExport(values: CliValues): Promise<void> {
   console.log(JSON.stringify({ exported: records.length, out: values.out }, null, 2))
 }
 
+/** Content checksum, falling back to a computed one for legacy records. */
+function contentChecksum(record: MemoryRecord): string {
+  return (
+    record.checksum ??
+    memoryChecksum({
+      title: record.title.trim(),
+      text: record.text.trim(),
+      ...(record.facts === undefined ? {} : { facts: record.facts }),
+    })
+  )
+}
+
 async function commandImport(values: CliValues): Promise<void> {
   if (!values.in) {
     throw new Error("import requires --in <path>")
@@ -761,8 +781,60 @@ async function commandImport(values: CliValues): Promise<void> {
   // anything, so a bad line leaves the target store untouched.
   const records = parseMemoryJsonl(content)
   const stores = await loadStores(values)
-  await stores.store.upsertMany(records)
-  console.log(JSON.stringify({ imported: records.length, in: values.in }, null, 2))
+
+  // A later line for the same id wins, matching the previous upsert behavior.
+  const byId = new Map<string, MemoryRecord>()
+  for (const record of records) byId.set(record.id, record)
+
+  const conflicts: {
+    readonly id: string
+    readonly existingChecksum: string
+    readonly incomingChecksum: string
+  }[] = []
+  const toWrite: MemoryRecord[] = []
+  let skipped = 0
+
+  // Compare against the target before writing anything: equal checksums are a
+  // duplicate import (skip), different checksums are a conflict (abort or, with
+  // --force, overwrite).
+  for (const record of byId.values()) {
+    const existing = await stores.store.get(record.id)
+    if (!existing) {
+      toWrite.push(record)
+      continue
+    }
+    const existingChecksum = contentChecksum(existing)
+    const incomingChecksum = contentChecksum(record)
+    if (existingChecksum === incomingChecksum) {
+      skipped += 1
+      continue
+    }
+    conflicts.push({ id: record.id, existingChecksum, incomingChecksum })
+    if (values.force) toWrite.push(record)
+  }
+
+  if (conflicts.length > 0 && !values.force) {
+    const sample = conflicts[0]!
+    throw new Error(
+      `import conflict: ${conflicts.length} record(s) already exist with a different checksum; ` +
+        `example: ${sample.id} (existing ${sample.existingChecksum}, ` +
+        `incoming ${sample.incomingChecksum}); use --force to overwrite`,
+    )
+  }
+
+  if (toWrite.length > 0) await stores.store.upsertMany(toWrite)
+
+  console.log(
+    JSON.stringify(
+      {
+        imported: byId.size - skipped - conflicts.length,
+        skipped,
+        overwritten: values.force ? conflicts.length : 0,
+      },
+      null,
+      2,
+    ),
+  )
 }
 
 const RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)

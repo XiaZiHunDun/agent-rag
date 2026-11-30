@@ -859,11 +859,14 @@ test("import is idempotent by id and round-trips the exact export", () => {
     const original = readFileSync(sourceFile, "utf8")
 
     const targetDir = join(dir, "target")
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const imported = runCli("import", "--data-dir", targetDir, "--in", sourceFile)
-      assert.equal(imported.status, 0, imported.stderr)
-      assert.deepEqual(JSON.parse(imported.stdout), { imported: 2, in: sourceFile })
-    }
+    const first = runCli("import", "--data-dir", targetDir, "--in", sourceFile)
+    assert.equal(first.status, 0, first.stderr)
+    assert.deepEqual(JSON.parse(first.stdout), { imported: 2, skipped: 0, overwritten: 0 })
+
+    // Same ids and checksums: a duplicate import is skipped rather than a conflict.
+    const second = runCli("import", "--data-dir", targetDir, "--in", sourceFile)
+    assert.equal(second.status, 0, second.stderr)
+    assert.deepEqual(JSON.parse(second.stdout), { imported: 0, skipped: 2, overwritten: 0 })
 
     const stats = runCli("stats", "--data-dir", targetDir)
     assert.equal(stats.status, 0, stats.stderr)
