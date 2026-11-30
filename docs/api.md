@@ -250,7 +250,7 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | `recall [query]` | 按作用域召回，支持 kind / tag / 置信度过滤与过期、敏感记录开关 |
 | `inject` | 生成可注入的上下文块 |
 | `stats [--by-kind] [--by-source]` | 输出记录计数 |
-| `export --out <path>` | 把 store 中全部记录导出为 JSONL |
+| `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
 | `import --in <path>` | 从 JSONL 按 id 幂等导入 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
 | `purge --expired [--dry-run] [--yes]` | 删除 `validTo` 已过期的记录（跨作用域） |
@@ -310,13 +310,28 @@ agent-rag stats --by-kind --by-source
 
 ### `export --out <path>`
 
-导出 store 中的**全部**记忆记录，不区分 user / project 作用域，也不过滤
-`secret` 或已过期记录。文件为 JSONL：每行一个完整的 `MemoryRecord` JSON
-对象，记录按 `id` 排序，文件以换行结尾；没有记录时生成空文件。
+导出记忆记录为 JSONL：每行一个完整的 `MemoryRecord` JSON 对象，记录按 `id` 排序，
+文件以换行结尾。默认导出 store 中的**全部**记录，不区分 user / project 作用域，
+也不过滤 `secret` 或已过期记录。
+
+可选过滤条件，可任意组合，全部按 AND 生效：
+
+- `--scope user|project`：只导出指定作用域；其他值报错。
+- `--source <client>`：只导出 `source.client` 严格等于 `<client>` 的记录；空值报错。
+- `--since <time>`：只导出 `createdAt >= time` 的记录（闭区间）。
+- `--until <time>`：只导出 `createdAt <= time` 的记录（闭区间）。
+
+`--since` / `--until` 接受 `Date` 可解析的时间值（例如 ISO 时间或 `2026-01-01`），
+比较对象是记录的 `createdAt`。非法时间报 `invalid --since` / `invalid --until`；
+`--since` 晚于 `--until` 也会报错。
 
 ```bash
 agent-rag export --out ~/agent-rag-backup.jsonl
 agent-rag export --data-dir /srv/agent-rag --out /tmp/memory.jsonl
+
+# 组合过滤：project scope、来源 dsh-wfxm、createdAt 在 2026 年内
+agent-rag export --out ~/agent-rag-2026.jsonl \
+  --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
 ```
 
 目标文件已存在时默认拒绝覆盖并以非 0 退出；确认覆盖需加 `--force`。
@@ -325,7 +340,8 @@ agent-rag export --data-dir /srv/agent-rag --out /tmp/memory.jsonl
 agent-rag export --out ~/agent-rag-backup.jsonl --force
 ```
 
-成功时输出 `{ "exported": N, "out": "..." }`（JSON）。
+成功时输出 `{ "exported": N, "out": "..." }`（JSON）。过滤后没有匹配记录时
+`exported` 为 `0`，仍会写出空 JSONL 文件并以退出码 0 结束。
 
 ### `import --in <path>`
 
@@ -416,16 +432,20 @@ agent-rag purge --expired --dry-run --yes
 
 ### export / import 快速示例
 
-三条常用命令：
+四条常用命令：
 
 ```bash
 # 1) 导出全部记录（目标文件不存在时创建）
 agent-rag export --out ~/agent-rag-backup.jsonl
 
-# 2) 从备份按 id 幂等导入（先整批校验，失败则不写入）
+# 2) 按作用域 / 来源 / createdAt 组合过滤导出（条件之间是 AND）
+agent-rag export --out ~/agent-rag-2026.jsonl \
+  --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
+
+# 3) 从备份按 id 幂等导入（先整批校验，失败则不写入）
 agent-rag import --in ~/agent-rag-backup.jsonl
 
-# 3) 目标文件已存在时显式覆盖（注意：--force 只属于 export）
+# 4) 目标文件已存在时显式覆盖（注意：--force 只属于 export）
 agent-rag export --out ~/agent-rag-backup.jsonl --force
 ```
 
@@ -488,6 +508,8 @@ CLI 进程的退出码约定如下：
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间。 |
+| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--since` / `--until` 必须是 `Date` 可解析的值，且 `--source` 不能为空。 |
+| `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
 | `refusing to delete memory without --yes` | 整域删除未带确认。 | 先用 `--dry-run` 预览匹配条数，确认后加 `--yes`。 |
 
 ### 排查顺序

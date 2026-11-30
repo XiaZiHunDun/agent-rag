@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
-import type { MemoryRecord } from "@agent-rag/core"
+import { createMemoryRecord, type MemoryRecord } from "@agent-rag/core"
 
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
 
@@ -62,6 +62,67 @@ function seed(dataDir: string): { user: MemoryRecord; project: MemoryRecord } {
   return { user, project }
 }
 
+interface TimedSeed {
+  readonly oldUser: MemoryRecord
+  readonly midProject: MemoryRecord
+  readonly newUser: MemoryRecord
+}
+
+/** Import records with fixed createdAt values so time filters are deterministic. */
+function seedTimed(dir: string, dataDir: string): TimedSeed {
+  const oldUser = createMemoryRecord({
+    id: "mem-old-user",
+    scope: "user",
+    ownerId: "user-1",
+    kind: "note",
+    title: "old user",
+    text: "old user note",
+    source: { kind: "manual", ref: "seed", client: "wfxm" },
+    createdAt: "2026-01-01T00:00:00.000Z",
+  })
+  const midProject = createMemoryRecord({
+    id: "mem-mid-project",
+    scope: "project",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    kind: "convention",
+    title: "mid project",
+    text: "mid project note",
+    source: { kind: "manual", ref: "seed", client: "dsh-wfxm" },
+    createdAt: "2026-02-01T00:00:00.000Z",
+  })
+  const newUser = createMemoryRecord({
+    id: "mem-new-user",
+    scope: "user",
+    ownerId: "user-1",
+    kind: "note",
+    title: "new user",
+    text: "new user note",
+    source: { kind: "manual", ref: "seed", client: "dsh-wfxm" },
+    createdAt: "2026-03-01T00:00:00.000Z",
+  })
+
+  const seedFile = join(dir, "timed-seed.jsonl")
+  writeFileSync(
+    seedFile,
+    `${[oldUser, midProject, newUser].map((record) => JSON.stringify(record)).join("\n")}\n`,
+    "utf8",
+  )
+  const imported = runCli("import", "--data-dir", dataDir, "--in", seedFile)
+  assert.equal(imported.status, 0, imported.stderr)
+  return { oldUser, midProject, newUser }
+}
+
+function exportIds(dataDir: string, out: string, args: readonly string[]): string[] {
+  const result = runCli("export", "--data-dir", dataDir, "--out", out, ...args)
+  assert.equal(result.status, 0, result.stderr)
+  const payload = JSON.parse(result.stdout) as { exported: number; out: string }
+  assert.equal(payload.out, out)
+  const ids = readJsonl(out).map((record) => record.id)
+  assert.equal(payload.exported, ids.length)
+  return ids
+}
+
 test("export writes user and project records as one-record-per-line JSONL", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-"))
   try {
@@ -85,6 +146,117 @@ test("export writes user and project records as one-record-per-line JSONL", () =
     )
     assert.equal(records.find((record) => record.id === user.id)?.sensitivity, "secret")
     assert.equal(records.find((record) => record.id === project.id)?.projectId, "proj-1")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export filters by a single scope, source, since or until condition", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-filter-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { oldUser, midProject, newUser } = seedTimed(dir, dataDir)
+    const cases = [
+      { name: "scope", args: ["--scope", "project"], expected: [midProject.id] },
+      { name: "source", args: ["--source", "wfxm"], expected: [oldUser.id] },
+      {
+        name: "since",
+        args: ["--since", "2026-02-01"],
+        expected: [midProject.id, newUser.id],
+      },
+      {
+        name: "until",
+        args: ["--until", "2026-02-01T00:00:00.000Z"],
+        expected: [oldUser.id, midProject.id],
+      },
+      {
+        // --since/--until are inclusive on both ends.
+        name: "closed-boundary",
+        args: ["--since", "2026-02-01T00:00:00.000Z", "--until", "2026-02-01T00:00:00.000Z"],
+        expected: [midProject.id],
+      },
+    ] as const
+
+    for (const { name, args, expected } of cases) {
+      const ids = exportIds(dataDir, join(dir, `${name}.jsonl`), args)
+      assert.deepEqual(ids.sort(), [...expected].sort(), `single condition: ${name}`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export combines scope, source, since and until with AND", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-and-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { newUser } = seedTimed(dir, dataDir)
+    const out = join(dir, "combined.jsonl")
+    const ids = exportIds(dataDir, out, [
+      "--scope",
+      "user",
+      "--source",
+      "dsh-wfxm",
+      "--since",
+      "2026-02-15",
+      "--until",
+      "2026-03-15",
+    ])
+    assert.deepEqual(ids, [newUser.id])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export writes an empty JSONL and exits 0 when filters match nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-empty-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedTimed(dir, dataDir)
+    const out = join(dir, "empty.jsonl")
+    const result = runCli(
+      "export",
+      "--data-dir",
+      dataDir,
+      "--out",
+      out,
+      "--scope",
+      "project",
+      "--source",
+      "wfxm",
+    )
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { exported: 0, out })
+    assert.equal(existsSync(out), true)
+    assert.equal(readFileSync(out, "utf8"), "")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export rejects invalid scope, invalid time and since later than until", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-invalid-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedTimed(dir, dataDir)
+    const cases = [
+      { name: "scope", args: ["--scope", "team"], message: /invalid --scope/ },
+      { name: "since", args: ["--since", "not-a-date"], message: /invalid --since/ },
+      { name: "until", args: ["--until", "not-a-date"], message: /invalid --until/ },
+      {
+        name: "range",
+        args: ["--since", "2026-03-01", "--until", "2026-02-01"],
+        message: /--since must not be later than --until/,
+      },
+    ] as const
+
+    for (const { name, args, message } of cases) {
+      const out = join(dir, `${name}.jsonl`)
+      const result = runCli("export", "--data-dir", dataDir, "--out", out, ...args)
+      assert.notEqual(result.status, 0, `${name} should fail`)
+      assert.match(result.stderr, message)
+      assert.equal(existsSync(out), false, `${name} must not create the output file`)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
