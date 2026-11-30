@@ -218,3 +218,33 @@ test("remember keeps single-valued --kind semantics", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("recall validates --limit as an integer in 1..50", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-recall-limit-"))
+  try {
+    const dataDir = join(dir, "data")
+    seed(dataDir, [
+      record("mem-a", "note", "甲", "内容甲"),
+      record("mem-b", "note", "乙", "内容乙"),
+      record("mem-c", "note", "丙", "内容丙"),
+    ])
+
+    assert.equal(recallIds(dataDir, "--limit", "1").length, 1)
+    assert.equal(recallIds(dataDir, "--limit", "50").length, 3)
+
+    for (const value of ["0", "51", "1.5", "not-a-number", "-1", ""]) {
+      const result = runCli(
+        "recall",
+        "--data-dir",
+        dataDir,
+        "--owner",
+        "user-1",
+        `--limit=${value}`,
+      )
+      assert.notEqual(result.status, 0, `--limit ${JSON.stringify(value)} should fail`)
+      assert.match(result.stderr, /invalid --limit/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

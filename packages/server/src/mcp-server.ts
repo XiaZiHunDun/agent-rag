@@ -1,14 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
-import type {
-  MemoryFacts,
-  MemoryHit,
-  MemoryKind,
-  MemoryRecord,
-  MemoryStoreStats,
-  ProjectIdentity,
-  ProjectLocator,
+import {
+  MEMORY_KINDS,
+  type MemoryFacts,
+  type MemoryHit,
+  type MemoryRecord,
+  type MemoryStoreStats,
+  type ProjectIdentity,
+  type ProjectLocator,
 } from "@agent-rag/core"
 import type {
   MemoryInjectionRequest,
@@ -48,6 +48,7 @@ export interface McpServerOptions {
 }
 
 const factValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
+const memoryKindSchema = z.enum(MEMORY_KINDS)
 const projectLocatorSchema = z.object({
   remoteUrl: z.string().optional().describe("Git remote URL; preferred stable anchor"),
   localPath: z.string().optional().describe("Absolute path to the repository"),
@@ -96,6 +97,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         files: z.array(z.string()).optional().describe("Relevant or changed file paths"),
         projectId: z.string().optional().describe("Project id; defaults to the server project"),
         maxChars: z.number().int().positive().optional().describe("Character budget"),
+        includeSensitive: z
+          .boolean()
+          .optional()
+          .describe("Include sensitivity=secret records; defaults to false"),
       },
     },
     async (args) => {
@@ -106,6 +111,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.files === undefined ? {} : { files: args.files }),
         ...(projectId === undefined ? {} : { projectId }),
         ...(args.maxChars === undefined ? {} : { maxChars: args.maxChars }),
+        ...(args.includeSensitive === undefined
+          ? {}
+          : { includeSensitive: args.includeSensitive }),
       })
       if (!result.text) return textResult("(no relevant memory)")
       return textResult(
@@ -125,8 +133,18 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         scope: z.enum(["user", "project"]).optional().describe("Defaults to project when projectId is known"),
         projectId: z.string().optional(),
         limit: z.number().int().positive().max(50).optional(),
-        kinds: z.array(z.string()).optional().describe("Filter by memory kind"),
+        kinds: z
+          .array(memoryKindSchema)
+          .optional()
+          .describe("Filter by memory kind; any-of"),
+        tags: z
+          .array(z.string().min(1))
+          .min(1)
+          .optional()
+          .describe("Filter by tag; any-of"),
+        minConfidence: z.number().min(0).max(1).optional(),
         includeSensitive: z.boolean().optional(),
+        includeExpired: z.boolean().optional(),
       },
     },
     async (args) => {
@@ -137,10 +155,13 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         text: args.text,
         ...(scope === "project" && projectId ? { projectId } : {}),
         ...(args.limit === undefined ? {} : { limit: args.limit }),
-        ...(args.kinds === undefined ? {} : { kinds: args.kinds as MemoryKind[] }),
+        ...(args.kinds === undefined ? {} : { kinds: args.kinds }),
+        ...(args.tags === undefined ? {} : { tags: args.tags }),
+        ...(args.minConfidence === undefined ? {} : { minConfidence: args.minConfidence }),
         ...(args.includeSensitive === undefined
           ? {}
           : { includeSensitive: args.includeSensitive }),
+        ...(args.includeExpired === undefined ? {} : { includeExpired: args.includeExpired }),
       })
       return textResult(
         hits.map((hit) => ({
@@ -165,20 +186,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       description:
         "Save an explicit conclusion (preference, convention, decision, recipe...). Do not dump raw transcripts; keep one fact per call.",
       inputSchema: {
-        kind: z
-          .enum([
-            "profile",
-            "preference",
-            "relationship",
-            "commitment",
-            "decision",
-            "convention",
-            "recipe",
-            "issue",
-            "task_summary",
-            "note",
-          ])
-          .describe("Memory kind"),
+        kind: memoryKindSchema.describe("Memory kind"),
         title: z.string().describe("Short title"),
         text: z.string().describe("Concise, self-contained statement"),
         scope: z.enum(["user", "project"]).optional(),

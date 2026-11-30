@@ -103,6 +103,7 @@ mcp options:
 inject options:
   --goal <text>           Current task goal
   --max-chars <n>         Context budget (default: 2500)
+  --include-sensitive     Include sensitivity=secret records
 
 recall options:
   --kind <kind>           Filter by memory kind; repeat for any-of
@@ -110,7 +111,7 @@ recall options:
   --min-confidence <n>    Only records with confidence >= n (0..1)
   --include-expired       Include records whose validTo has passed
   --include-sensitive     Include sensitivity=secret records
-  --limit <n>             Max hits (default: 10, max: 50)
+  --limit <n>             Max hits (integer 1..50, default: 10)
 
 remember options:
   --kind <kind>           Single value: profile|preference|decision|...
@@ -792,11 +793,22 @@ function parseMinConfidence(raw: string | undefined): number | undefined {
   return value
 }
 
+function parseLimit(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  const value = Number(trimmed)
+  if (!trimmed || !Number.isInteger(value) || value < 1 || value > 50) {
+    throw new Error(`invalid --limit: ${raw} (expected an integer between 1 and 50)`)
+  }
+  return value
+}
+
 async function commandRecall(values: CliValues, positionals: readonly string[]): Promise<void> {
   const ownerId = requireOwner(values)
   const kinds = parseRecallKinds(values.kind)
   const tags = parseRecallTags(values.tag)
   const minConfidence = parseMinConfidence(values["min-confidence"])
+  const limit = parseLimit(values.limit)
   const stores = await loadStores(values)
   const projectId = await resolveProjectId(stores, values)
   const service = createService(stores, values, projectId)
@@ -804,7 +816,7 @@ async function commandRecall(values: CliValues, positionals: readonly string[]):
     ownerId,
     text: values.text ?? positionals.join(" "),
     ...(projectId === undefined ? {} : { projectId }),
-    ...(values.limit === undefined ? {} : { limit: Number(values.limit) }),
+    ...(limit === undefined ? {} : { limit }),
     ...(kinds === undefined ? {} : { kinds }),
     ...(tags === undefined ? {} : { tags }),
     ...(minConfidence === undefined ? {} : { minConfidence }),
@@ -823,6 +835,7 @@ async function commandInject(values: CliValues, positionals: readonly string[]):
     goal: values.goal ?? positionals.join(" "),
     ...(projectId === undefined ? {} : { projectId }),
     ...(values["max-chars"] === undefined ? {} : { maxChars: Number(values["max-chars"]) }),
+    ...(values["include-sensitive"] ? { includeSensitive: true } : {}),
   })
   if (result.text) console.log(result.text)
   console.error(

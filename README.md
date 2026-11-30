@@ -62,6 +62,10 @@ MCP 客户端配置示例：
 | `project_resolve` | remote / 路径 / 名称 → 稳定 projectId |
 | `memory_stats` | 记忆规模统计 |
 
+`memory_context` 支持 `includeSensitive`；`memory_recall` 支持 `kinds`（按
+`MemoryKind` 枚举校验）、`tags`（any-of）、`minConfidence`、`includeSensitive`
+与 `includeExpired`，这些过滤条件会原样下传到召回逻辑。
+
 ### 作为 HTTP 服务运行
 
 ```bash
@@ -102,9 +106,11 @@ CLI 命令一览见 docs/api.md。
 agent-rag resolve --remote-url git@github.com:owner/repo.git
 agent-rag remember --owner user_me --kind preference --title 回复风格 --text "先结论，后细节。"
 agent-rag inject --owner user_me --project . --goal "修复登录超时"
+agent-rag inject --owner user_me --project . --goal "修复登录超时" --include-sensitive
 agent-rag recall --owner user_me --project . 发布
 agent-rag recall --owner user_me --project . 发布 \
   --kind convention --kind decision --tag release --min-confidence 0.5
+agent-rag recall --owner user_me --project . 发布 --limit 20
 agent-rag recall --owner user_me --include-sensitive --include-expired
 agent-rag stats
 agent-rag forget --owner user_me --project . --yes
