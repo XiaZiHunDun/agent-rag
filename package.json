@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "node --experimental-strip-types --test packages/core/test/*.test.ts packages/store-text/test/*.test.ts packages/projectors/test/*.test.ts packages/client/test/*.test.ts packages/adapters/test/*.test.ts packages/server/test/*.test.ts",
+    "bench:store": "node --experimental-strip-types bench/store-bench.ts",
     "typecheck": "tsc -p tsconfig.json",
     "serve": "node packages/server/src/cli.ts serve",
     "mcp": "node packages/server/src/cli.ts mcp"
