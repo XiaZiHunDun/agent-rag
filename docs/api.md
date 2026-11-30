@@ -203,13 +203,48 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 
 ### POST /v1/forget
 
+> **破坏性变更：** 该接口现在必须显式发送 `"confirm": true`，省略 `confirm`、
+> 传 `false` 或传非布尔值都会返回 400，请求不会删除任何记录。此前省略
+> `confirm` 也能整域删除的调用方需要同步修改。
+
+三种模式互斥，响应统一为 `{ "deleted": N }`：
+
+| 模式 | 请求体 | 删除范围 |
+| --- | --- | --- |
+| 按 id 删单条 | `{ "id": "mem_…", "confirm": true }` | 全局 id 匹配的单条记录，不要求 `ownerId` / `projectId` |
+| 按来源删 | `{ "source": "wfxm", "confirm": true }` | 所有 `source.client` 严格等于该值的记录，跨 user / project scope，不按 owner 或 project 过滤 |
+| 按域删 | `{ "ownerId": "user_me", "projectId": "prj_…", "confirm": true }` | 该 owner 的 user scope（省略 `projectId`）或指定 project scope |
+
+按 id 删除单条记录：
+
 ```json
-{ "ownerId": "user_me", "projectId": "prj_…" }
+{ "id": "mem_ab12cd34", "confirm": true }
 ```
 
-省略 `projectId` 时删除整个 user scope；响应 `{ "deleted": 3 }`。该接口只支持
-整域删除；按来源撤销记忆请使用 CLI 的 `forget --source <client>`，按 id 删除
-单条记录请使用 CLI 的 `forget --id <id>`。
+按来源撤销某个助手的全部写入：
+
+```json
+{ "source": "wfxm", "confirm": true }
+```
+
+整域删除（不传 `id` / `source` 时走此模式）：
+
+```json
+{ "ownerId": "user_me", "projectId": "prj_…", "confirm": true }
+```
+
+- `confirm` 必须为 `true`；缺失、`false` 或非布尔值返回 400。
+- `id` 与 `source` 同时出现返回 400，二者只能选一个；都不传时按域删除。
+- 按 id 删除不存在的记录返回 200 与 `{ "deleted": 0 }`；按来源没有匹配记录时同样返回 `{ "deleted": 0 }`。
+- 整域删除时省略 `projectId` 删除整个 user scope。
+- SDK 的 `AgentRagHttpClient.forget` 已同步发送 `confirm: true`，并支持
+  `{ id }` 与 `{ source }`；原有的 `{ ownerId, projectId }` 整域调用保持可用。
+
+成功响应示例：
+
+```json
+{ "deleted": 3 }
+```
 
 ### GET /v1/stats
 

@@ -19,4 +19,5 @@ export {
   AgentRagHttpClientError,
   type AgentRagHealth,
   type AgentRagHttpClientOptions,
+  type AgentRagHttpForgetRequest,
 } from "./http-client.ts"

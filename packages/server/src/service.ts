@@ -368,6 +368,29 @@ export class AgentRagService {
     return this.client.forget(scope)
   }
 
+  /** Delete one record by its global id; returns 0 when the id is unknown. */
+  async forgetRecord(id: string): Promise<number> {
+    const recordId = id.trim()
+    if (!recordId) throw new AgentRagRequestError("id is required")
+    const record = await this.store.get(recordId)
+    if (!record) return 0
+    await this.store.delete(recordId)
+    return 1
+  }
+
+  /** Delete every record whose `source.client` matches, across all scopes. */
+  async forgetBySource(source: string): Promise<number> {
+    const client = source.trim()
+    if (!client) throw new AgentRagRequestError("source is required")
+    const matches = (await this.store.listAll()).filter(
+      (record) => record.source?.client === client,
+    )
+    for (const record of matches) {
+      await this.store.delete(record.id)
+    }
+    return matches.length
+  }
+
   private async resolveProjectId(request: TaskReportRequest): Promise<string> {
     if (request.projectId) return request.projectId
     if (request.project) return (await this.resolveProject(request.project)).projectId

@@ -50,6 +50,14 @@ export interface AgentRagHealth {
   readonly total: number
 }
 
+/** Three mutually exclusive forget targets: one id, one source, or a scope. */
+export interface AgentRagHttpForgetRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly id?: string
+  readonly source?: string
+}
+
 type OwnerScoped<T> = Omit<T, "ownerId"> & { readonly ownerId?: string }
 
 /**
@@ -134,14 +142,14 @@ export class AgentRagHttpClient {
     return this.call<MemoryStoreStats>("GET", "/v1/stats")
   }
 
-  async forget(
-    request: { readonly ownerId?: string; readonly projectId?: string } = {},
-  ): Promise<number> {
-    const result = await this.call<{ deleted: number }>(
-      "POST",
-      "/v1/forget",
-      this.withOwner(request),
-    )
+  async forget(request: AgentRagHttpForgetRequest = {}): Promise<number> {
+    // Id/source deletion is global, so it does not require an owner. Scope
+    // deletion keeps resolving ownerId from the constructor default.
+    const targeted = request.id !== undefined || request.source !== undefined
+    const body = targeted
+      ? { ...request, confirm: true }
+      : { ...this.withOwner(request), confirm: true }
+    const result = await this.call<{ deleted: number }>("POST", "/v1/forget", body)
     return result.deleted
   }
 
