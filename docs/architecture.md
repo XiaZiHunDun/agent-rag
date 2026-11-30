@@ -129,7 +129,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 - 纯文本 BM25（标题 3 倍权重、tags 参与、中文按单字 + 二元组、英文/数字按词）；
 - 命中后再按 kind、tag、最低置信度、有效期、敏感级过滤；
 - 空查询返回作用域内最近记录（按 `updatedAt`）；
-- 默认 limit 10，上限 50。
+- 默认 limit 10，上限 50；传入非整数、小于 1 或大于 50 时抛 `RangeError`，不再 floor/clamp。
 
 ### 注入
 
@@ -142,7 +142,9 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 渲染规则：
 
 - 按 `scope` 分节；跨节按 `checksum/id` 去重；
-- 单条约 500 字符截断，总预算 `maxChars`（默认 2500，必须是 >= 200 的整数）；
+- 单条约 500 字符截断，总预算 `maxChars`（默认 2500，必须是 >= 200 的整数）；非法值抛 `RangeError`，不再静默调整；
+- 嵌入式 SDK 复用核心层校验：`AgentRagClient.inject()` 的非法 `maxChars` 与
+  `AgentRagClient.recall()` 的非法 `limit` 同样直接报错，不会静默 clamp；
 - 输出一段可直接拼进 system prompt 的文本：
 
 ```text

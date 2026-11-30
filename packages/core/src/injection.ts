@@ -62,9 +62,17 @@ function dedupeKey(hit: MemoryHit): string {
   return hit.record.checksum ?? hit.record.id
 }
 
-function clampMaxChars(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return DEFAULT_CONTEXT_MAX_CHARS
-  return Math.max(MIN_CONTEXT_MAX_CHARS, Math.floor(value))
+/** Resolve the context budget, rejecting invalid values instead of clamping. */
+function resolveMaxChars(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_CONTEXT_MAX_CHARS
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < MIN_CONTEXT_MAX_CHARS
+  ) {
+    throw new RangeError(`maxChars must be an integer >= ${MIN_CONTEXT_MAX_CHARS}`)
+  }
+  return value
 }
 
 function normalizeText(text: string): string {
@@ -90,7 +98,7 @@ function toEntry(hit: MemoryHit): MemoryContextEntry {
 
 /** Build the injectable memory block. Returns "" when no entries fit. */
 export function buildMemoryContext(input: MemoryContextInput): MemoryContextResult {
-  const maxChars = clampMaxChars(input.maxChars)
+  const maxChars = resolveMaxChars(input.maxChars)
   const seen = new Set<string>()
   const entries: MemoryContextEntry[] = []
   const userEntries: MemoryContextEntry[] = []
