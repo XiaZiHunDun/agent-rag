@@ -122,21 +122,36 @@ export function buildMemoryContext(input: MemoryContextInput): MemoryContextResu
 
   const lines: string[] = [OPEN_TAG, DISCLAIMER]
   let used = lines.join("\n").length
+  // The closing tag is always appended after the last kept entry, so reserve
+  // its newline plus its own length up front; otherwise the rendered block can
+  // exceed maxChars by that amount.
+  const closeCost = CLOSE_TAG.length + 1
+  const fitsLine = (base: number, line: string): boolean =>
+    base + line.length + 1 + closeCost <= maxChars
 
   const renderSection = (title: string, sectionEntries: readonly MemoryContextEntry[]): void => {
     if (sectionEntries.length === 0) return
-    const sectionLines: string[] = ["", `## ${title}`]
+    const heading = `## ${title}`
+    // Appending ["", heading] costs one newline for the blank line and one for
+    // the heading itself.
+    const headerCost = heading.length + 2
+    let headerPrinted = false
     for (const entry of sectionEntries) {
       const line = `- [${KIND_LABELS[entry.kind]}] ${entry.title}：${entry.text}`
-      if (used + line.length + 1 > maxChars) {
+      const base = headerPrinted ? used : used + headerCost
+      if (!fitsLine(base, line)) {
         truncated = true
         break
       }
-      sectionLines.push(line)
+      if (!headerPrinted) {
+        lines.push("", heading)
+        used += headerCost
+        headerPrinted = true
+      }
+      lines.push(line)
       used += line.length + 1
       entries.push(entry)
     }
-    if (sectionLines.length > 2) lines.push(...sectionLines)
   }
 
   renderSection("用户记忆", userEntries)
