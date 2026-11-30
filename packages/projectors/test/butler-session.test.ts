@@ -72,6 +72,53 @@ test("profile id is stable across sessions", () => {
   assert.notEqual(firstProfile?.checksum, secondProfile?.checksum)
 })
 
+test("trims and deduplicates fact tags by first occurrence", () => {
+  const records = new ButlerSessionProjector().project(
+    event({
+      payload: {
+        userId: "user-1",
+        sessionId: "session-1",
+        summary: "确认发布约定。",
+        facts: [
+          {
+            title: "发布分支",
+            text: "发布分支固定为 release。",
+            kind: "convention",
+            tags: [" profile ", "butler", "release", "release"],
+          },
+        ],
+      },
+    }),
+    context,
+  )
+  const fact = records.find((record) => record.kind === "convention")
+  assert.deepEqual(fact?.tags, ["butler", "profile", "release"])
+})
+
+test("rejects an empty fact tag instead of storing it", () => {
+  assert.throws(
+    () =>
+      new ButlerSessionProjector().project(
+        event({
+          payload: {
+            userId: "user-1",
+            sessionId: "session-1",
+            summary: "确认发布约定。",
+            facts: [
+              {
+                title: "发布分支",
+                text: "发布分支固定为 release。",
+                tags: ["   "],
+              },
+            ],
+          },
+        }),
+        context,
+      ),
+    /tags must contain non-empty strings \(index 1 is empty after trimming\)/,
+  )
+})
+
 test("rejects a user id outside the projection scope", () => {
   assert.throws(
     () =>

@@ -15,6 +15,8 @@ import {
   MAX_MEMORY_LIMIT,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
+  normalizeTags,
+  TagValidationError,
   type MemoryHit,
   type MemoryKind,
   type MemoryRecord,
@@ -107,38 +109,28 @@ interface NormalizedRecallFilters {
 }
 
 /**
- * Trim tags and deduplicate them by first occurrence.
- *
- * Recalls and writes share this helper so a tag stored as `" release "` is
- * searchable as `"release"` on every transport. An empty value is rejected
- * rather than silently dropped.
+ * Normalize request tags through the core helper, translating its validation
+ * failure into the request-level error that HTTP surfaces as 400.
  */
-function normalizeTags(raw: readonly string[] | undefined): readonly string[] | undefined {
-  if (raw === undefined) return undefined
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new AgentRagRequestError("tags must be a non-empty array")
-  }
-  const seen = new Set<string>()
-  const normalized: string[] = []
-  for (const value of raw) {
-    if (typeof value !== "string" || value.trim().length === 0) {
-      throw new AgentRagRequestError("tags must contain non-empty strings")
+function normalizeRequestTags(
+  raw: readonly string[] | undefined,
+): readonly string[] | undefined {
+  try {
+    return normalizeTags(raw)
+  } catch (error) {
+    if (error instanceof TagValidationError) {
+      throw new AgentRagRequestError(error.message)
     }
-    const tag = value.trim()
-    if (!seen.has(tag)) {
-      seen.add(tag)
-      normalized.push(tag)
-    }
+    throw error
   }
-  return normalized
 }
 
 /**
  * Validate recall filters and normalize the list-valued ones.
  *
- * Every transport (CLI, HTTP, MCP) funnels through this function, so `kinds`
- * and `tags` are trimmed and deduplicated in exactly one place. Empty values
- * are still rejected rather than silently dropped.
+ * Every transport (CLI, HTTP, MCP) funnels through this function. `tags` is
+ * delegated to the core `normalizeTags` helper, so writes and recalls share
+ * one trim/dedupe/reject-empty rule; `kinds` is validated here.
  */
 function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters {
   if (request.limit !== undefined) {
@@ -191,7 +183,7 @@ function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters
     kinds = normalized
   }
 
-  const tags = normalizeTags(request.tags)
+  const tags = normalizeRequestTags(request.tags)
 
   return {
     ...(kinds === undefined ? {} : { kinds }),
@@ -262,7 +254,7 @@ export class AgentRagService {
 
   async remember(request: RememberRequest): Promise<MemoryRecord> {
     validateRememberRequest(request)
-    const tags = normalizeTags(request.tags)
+    const tags = normalizeRequestTags(request.tags)
     const ownerId = this.requireOwner(request.ownerId)
     const scope = request.scope ?? (request.projectId ? "project" : "user")
     if (scope === "project" && !request.projectId) {

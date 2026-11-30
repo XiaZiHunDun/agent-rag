@@ -112,8 +112,8 @@ Authorization: Bearer <token>
 过滤参数会由 service 统一校验与归一：`limit` 必须是 1..50 的整数，
 `minConfidence` 必须在 0..1 之间，`kinds` 中每项 trim 后必须是已定义的 kind，
 `tags` 必须是非空数组且每项 trim 后非空。`kinds` / `tags` 会按首次出现的顺序
-去重；空元素仍返回 `400`，不会被静默丢弃。该归一逻辑由 service 共享，
-CLI、HTTP、MCP 行为一致。
+去重；空元素仍返回 `400`，不会被静默丢弃。`tags` 的归一由 core 的
+`normalizeTags` helper 提供，service、CLI、HTTP、MCP 与两个投影器共用同一规则。
 
 ### POST /v1/remember
 
@@ -141,7 +141,6 @@ CLI、HTTP、MCP 行为一致。
 归一逻辑：逐项 trim、按首次出现去重；trim 后为空返回 `400`，错误信息为
 `tags must contain non-empty strings`。因此写入 `" release "` 后可用 `release`
 召回。
-
 ### POST /v1/tasks/report
 
 ```json
@@ -173,6 +172,11 @@ CLI、HTTP、MCP 行为一致。
 { "projectId": "prj_…", "written": 2, "recordIds": ["…"], "issues": [] }
 ```
 
+`items[].tags` 与手工写入共用 core 的 `normalizeTags` 规则：逐项 trim、按首次
+出现去重，trim 后为空不会入库，而是写入响应的 `issues`，例如
+`tags must contain non-empty strings (index 1 is empty after trimming)`。因此
+item 写入 `" release "` 后可用 `recall --tag release` 命中。
+
 ### POST /v1/sessions/report
 
 ```json
@@ -193,7 +197,9 @@ CLI、HTTP、MCP 行为一致。
 }
 ```
 
-响应同任务上报（无 `projectId`）。
+响应同任务上报（无 `projectId`）。`facts[].tags` 同样走 core 的 `normalizeTags`
+规则（trim、按首次出现去重）；trim 后为空时记录不会写入，原因出现在响应的
+`issues` 中。
 
 ### POST /v1/forget
 
@@ -277,7 +283,10 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 `memory_context` 的 `includeSensitive` 会同时作用于用户记忆与项目记忆的注入
 查询，`maxChars` 必须是 >= 200 的整数。`memory_remember` 的 `kind` 与
 `sensitivity` 同样在写入前校验，非法值直接报错；其 `tags` 也走与 recall 相同的
-service 归一逻辑（trim、按首次出现去重，空元素报错），保证三端写入一致。
+core `normalizeTags` 规则（trim、按首次出现去重，空元素报错），保证三端写入一致。
+`memory_report_task` 的 `items[].tags` 与 `memory_report_session` 的
+`facts[].tags` 使用同一规则；trim 后为空的 tag 不会写入，原因出现在返回的
+`issues` 中。
 
 推荐的助手侧调用顺序：
 

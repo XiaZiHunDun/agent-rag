@@ -1,5 +1,6 @@
 import {
   createMemoryRecord,
+  normalizeTags,
   stableMemoryId,
   type MemoryKind,
   type MemoryRecord,
@@ -109,7 +110,7 @@ export class TaskResultProjector implements Projector {
           changedFileCount: files.length,
           ...(payload.tests ? { testsPassed: payload.tests.passed, testCommand: payload.tests.command } : {}),
         },
-        tags: ["task-summary", payload.status],
+        tags: normalizeTags(["task-summary", payload.status]),
         source: {
           kind: event.source.kind,
           ref: payload.taskId,
@@ -142,7 +143,7 @@ export class TaskResultProjector implements Projector {
           kind: item.kind,
           title: item.title,
           text: item.text,
-          tags: ["task", ...(item.tags ?? [])],
+          tags: normalizeTags(["task", ...(item.tags ?? [])]),
           source: {
             kind: event.source.kind,
             ref: `${payload.taskId}#item-${index}`,

@@ -1,5 +1,6 @@
 import {
   createMemoryRecord,
+  normalizeTags,
   stableMemoryId,
   type MemoryKind,
   type MemoryRecord,
@@ -135,7 +136,7 @@ export class ButlerSessionProjector implements Projector {
           title,
           text,
           facts: profileFacts(payload),
-          tags: ["profile", "butler"],
+          tags: normalizeTags(["profile", "butler"]),
           source: {
             kind: event.source.kind,
             ref: payload.sessionId,
@@ -168,7 +169,7 @@ export class ButlerSessionProjector implements Projector {
           kind,
           title: fact.title,
           text: fact.text,
-          tags: ["butler", ...(fact.tags ?? [])],
+          tags: normalizeTags(["butler", ...(fact.tags ?? [])]),
           source: {
             kind: event.source.kind,
             ref: `${payload.sessionId}#fact-${index}`,
