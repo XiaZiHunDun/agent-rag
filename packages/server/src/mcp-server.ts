@@ -213,6 +213,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         projectId: z.string().optional(),
         facts: z.record(factValue).optional(),
         tags: z.array(z.string()).optional(),
+        supersedes: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "Ids of records this memory supersedes; each id must be a non-empty string in the same scope.",
+          ),
         confidence: z.number().min(0).max(1).optional(),
         sensitivity: memorySensitivitySchema.optional(),
       },
@@ -229,6 +235,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(scope === "project" && projectId ? { projectId } : {}),
         ...(args.facts === undefined ? {} : { facts: args.facts as MemoryFacts }),
         ...(args.tags === undefined ? {} : { tags: args.tags }),
+        ...(args.supersedes === undefined ? {} : { supersedes: args.supersedes }),
         ...(args.confidence === undefined ? {} : { confidence: args.confidence }),
         ...(args.sensitivity === undefined ? {} : { sensitivity: args.sensitivity }),
         client: defaultClient,

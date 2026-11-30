@@ -307,6 +307,9 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             ...(optionalStringArray(body, "tags") === undefined
               ? {}
               : { tags: optionalStringArray(body, "tags") }),
+            ...(optionalStringArray(body, "supersedes") === undefined
+              ? {}
+              : { supersedes: optionalStringArray(body, "supersedes") }),
             ...(optionalNumber(body, "confidence") === undefined
               ? {}
               : { confidence: optionalNumber(body, "confidence") }),

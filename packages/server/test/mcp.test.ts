@@ -582,6 +582,72 @@ test("mcp memory_report_session persists fact confidence and sensitivity", async
   }
 })
 
+test("mcp memory_remember exposes and forwards supersedes", async () => {
+  const service = new AgentRagService({
+    store: new InMemoryTextStore(),
+    registry: new InMemoryProjectRegistry(),
+    defaultOwnerId: "user-1",
+    defaultClient: "mcp-test",
+  })
+  const server = createMcpServer({ service, defaultOwnerId: "user-1", defaultClient: "mcp-test" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    const { tools } = await client.listTools()
+    const rememberTool = tools.find((tool) => tool.name === "memory_remember")
+    assert.ok(rememberTool)
+    const properties = (
+      rememberTool.inputSchema as { properties?: Record<string, unknown> }
+    ).properties
+    assert.ok(properties?.["supersedes"], "memory_remember schema must expose supersedes")
+
+    const oldResult = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "convention",
+        title: "发布旧约定",
+        text: "发布使用 old 分支",
+      },
+    })
+    const old = JSON.parse(textOf(oldResult)) as { id: string }
+
+    const replacementResult = await client.callTool({
+      name: "memory_remember",
+      arguments: {
+        kind: "convention",
+        title: "发布新约定",
+        text: "发布使用 new 分支",
+        supersedes: [old.id],
+      },
+    })
+    assert.notEqual(replacementResult.isError, true)
+    const replacement = JSON.parse(textOf(replacementResult)) as {
+      id: string
+      supersedes?: string[]
+    }
+    assert.deepEqual(replacement.supersedes, [old.id])
+
+    const storedOld = await service.client.get(old.id)
+    assert.ok(storedOld?.validTo, "old record must get validTo")
+
+    const recall = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布" },
+    })
+    const hits = JSON.parse(textOf(recall)) as { id: string }[]
+    assert.deepEqual(
+      hits.map((hit) => hit.id),
+      [replacement.id],
+    )
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
 test("mcp memory_remember rejects invalid kind and sensitivity", async () => {
   const service = new AgentRagService({
     store: new InMemoryTextStore(),
