@@ -6,9 +6,10 @@ import {
   InMemoryTextStore,
   JsonProjectRegistry,
   JsonTextStore,
+  SqliteTextStore,
 } from "@agent-rag/store-text"
 
-export type StoreKind = "json" | "memory"
+export type StoreKind = "json" | "sqlite" | "memory"
 
 export interface OpenStoresOptions {
   readonly store?: StoreKind
@@ -20,6 +21,7 @@ export interface OpenedStores {
   readonly registry: ProjectRegistry
   readonly dataDir: string
   readonly memoryFile?: string
+  readonly sqliteFile?: string
   readonly projectsFile?: string
 }
 
@@ -36,8 +38,17 @@ export async function openStores(options: OpenStoresOptions = {}): Promise<Opene
     return { store: new InMemoryTextStore(), registry: new InMemoryProjectRegistry(), dataDir }
   }
 
-  const memoryFile = join(dataDir, "memory.json")
   const projectsFile = join(dataDir, "projects.json")
+  if (kind === "sqlite") {
+    const sqliteFile = join(dataDir, "memory.sqlite")
+    const [store, registry] = await Promise.all([
+      SqliteTextStore.open(sqliteFile),
+      JsonProjectRegistry.open(projectsFile),
+    ])
+    return { store, registry, dataDir, sqliteFile, projectsFile }
+  }
+
+  const memoryFile = join(dataDir, "memory.json")
   const [store, registry] = await Promise.all([
     JsonTextStore.open(memoryFile),
     JsonProjectRegistry.open(projectsFile),

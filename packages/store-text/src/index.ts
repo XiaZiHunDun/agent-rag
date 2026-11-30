@@ -9,3 +9,4 @@ export type {
 export { JsonProjectRegistry } from "./json-project-registry.ts"
 export { PostgresTextStore } from "./postgres-text-store.ts"
 export type { SqlClient } from "./postgres-text-store.ts"
+export { SqliteTextStore } from "./sqlite-text-store.ts"

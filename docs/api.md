@@ -393,8 +393,10 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 
 命令行入口为 `agent-rag <command>`（仓库内可直接
 `node packages/server/src/cli.ts <command>`）。除 `version` 外，通用选项包括
-`--data-dir <dir>`、`--store json|memory`、`--owner <id>` 等；本地默认读写
-`~/.agent-rag/`（可用 `AGENT_RAG_HOME` 覆盖）。
+`--data-dir <dir>`、`--store json|sqlite|memory`、`--owner <id>` 等；本地默认读写
+`~/.agent-rag/`（可用 `AGENT_RAG_HOME` 覆盖）。`--store sqlite` 使用
+`<data-dir>/memory.sqlite`（SQLite FTS5 原型，依赖 Node 内置 `node:sqlite`，排序暂
+不含内存索引的短语加成）；`--store memory` 仅用于测试，进程退出即丢失。
 
 `serve` 与 `mcp` 支持可重复的 `--project-root <dir>`：只对 realpath 位于这些根目录内的 `localPath` 做 `.git` 发现，且 gitdir/config 的 realpath 也必须在根内；越界按非仓库处理，不会返回 `400`。未配置时一律不做本地 `.git` 发现（等价空允许列表），仍按 path 别名解析，启动时打印一行警告。CLI 的 `resolve` / `recall` / `remember` / `inject` / `forget` 同样接受可重复的 `--project-root`：传入时套用相同的根目录限制；不传时保持原有的不受限行为（本地命令不打印该警告）。
 
@@ -783,7 +785,7 @@ CLI 进程的退出码约定如下：
    项目记忆为空时先用 `agent-rag resolve` 核对 `projectId`。
 3. **确认数据位置**：默认 `~/.agent-rag/`，`--data-dir` 与 `AGENT_RAG_HOME` 可覆盖；
    `--store memory` 是进程内存储，进程结束即丢失，排查“写完就没了”时先确认是否
-   误用了内存 store。
+   误用了内存 store；`--store sqlite` 的数据在 `<data-dir>/memory.sqlite`（实验）。
 4. **先备份再导入/删除**：`export --out` 生成 JSONL 备份；`import` 按 id +
    checksum 比对，checksum 相同会跳过，不同则视为冲突并默认整批不写入（确认
    覆盖加 `--force`），非法行同样让整批回滚；`forget` / `purge` 先用 `--dry-run`

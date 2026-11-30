@@ -99,7 +99,8 @@ Common options:
   --owner <id>            Canonical user id (or AGENT_RAG_OWNER_ID)
   --client <name>         Assistant name recorded on writes (default: cli)
   --data-dir <dir>        Data directory (default: ~/.agent-rag, or AGENT_RAG_HOME)
-  --store json|memory     Store backend (default: json)
+  --store json|sqlite|memory
+                          Store backend (default: json; sqlite is experimental)
   --project <path>        Local repository path; resolved to a projectId
   --project-id <id>       Explicit project id
 
@@ -240,8 +241,8 @@ function requireOwner(values: CliValues): string {
 
 function storeKind(values: CliValues): StoreKind {
   const kind = values.store ?? "json"
-  if (kind !== "json" && kind !== "memory") {
-    throw new Error(`unknown store: ${kind} (expected json or memory)`)
+  if (kind !== "json" && kind !== "sqlite" && kind !== "memory") {
+    throw new Error(`unknown store: ${kind} (expected json, sqlite or memory)`)
   }
   return kind
 }
@@ -321,6 +322,7 @@ async function commandServe(values: CliValues): Promise<void> {
   })
   console.log(`agent-rag ${VERSION} listening on http://${host}:${port}`)
   if (stores.memoryFile) console.log(`memory: ${stores.memoryFile}`)
+  if (stores.sqliteFile) console.log(`sqlite: ${stores.sqliteFile}`)
   if (projectId) console.log(`default project: ${projectId}`)
   if (!projectRoots) {
     console.warn(NO_PROJECT_ROOT_WARNING)

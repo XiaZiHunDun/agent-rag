@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -231,6 +231,31 @@ test("remember supports --supersedes and rejects cross-scope ids", () => {
 
     const after = JSON.parse(recall("--owner", "user-1", "--text", "不应落库").stdout) as unknown[]
     assert.equal(after.length, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("CLI can use the experimental sqlite store", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-sqlite-"))
+  try {
+    const dataDir = join(dir, "data")
+    const remember = runCli(
+      "remember", "--store", "sqlite", "--data-dir", dataDir,
+      "--owner", "user-1", "--kind", "note",
+      "--title", "SQLite 原型", "--text", "SQLite FTS5 可以检索这段文字。",
+    )
+    assert.equal(remember.status, 0)
+    assert.equal(existsSync(join(dataDir, "memory.sqlite")), true)
+
+    const recall = runCli(
+      "recall", "--store", "sqlite", "--data-dir", dataDir,
+      "--owner", "user-1", "--text", "检索",
+    )
+    assert.equal(recall.status, 0)
+    const hits = JSON.parse(recall.stdout) as { record: { title: string } }[]
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]?.record.title, "SQLite 原型")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

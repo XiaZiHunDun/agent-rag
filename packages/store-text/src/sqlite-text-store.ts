@@ -1,0 +1,426 @@
+import { mkdir } from "node:fs/promises"
+import { dirname } from "node:path"
+import type { DatabaseSync } from "node:sqlite"
+import {
+  resolveLimit,
+  scopeKey,
+  type MemoryHit,
+  type MemoryQuery,
+  type MemoryRecord,
+  type MemoryScopeRef,
+  type MemoryStoreStats,
+  type TextMemoryStore,
+} from "@agent-rag/core"
+import { factValuesText, tokenize } from "./text-index.ts"
+
+interface MemoryRow {
+  readonly id: string
+  readonly scope: string
+  readonly owner_id: string
+  readonly project_id: string
+  readonly kind: string
+  readonly title: string
+  readonly text: string
+  readonly facts_json: string | null
+  readonly tags_json: string
+  readonly source_json: string
+  readonly confidence: number
+  readonly sensitivity: string
+  readonly valid_from: string | null
+  readonly valid_to: string | null
+  readonly created_at: string
+  readonly updated_at: string
+  readonly supersedes_json: string | null
+  readonly checksum: string | null
+  readonly rank?: number
+}
+
+function toMillis(value: string | undefined): number | null {
+  if (value === undefined) return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function uniqueTokens(parts: readonly string[]): string {
+  return [...new Set(parts.flatMap((part) => tokenize(part)))].join(" ")
+}
+
+function ftsQuery(text: string, terms: readonly string[]): string {
+  const quoted = terms.map((term) => `"${term.replace(/"/g, '""')}"`)
+  return quoted.length > 0 ? quoted.join(" OR ") : `"${text.replace(/"/g, '""')}"`
+}
+
+function matchedTermsFor(record: MemoryRecord, terms: readonly string[]): readonly string[] {
+  if (terms.length === 0) return []
+  const document = new Set(
+    tokenize(
+      [
+        record.title,
+        record.text,
+        factValuesText(record.facts),
+        (record.tags ?? []).join(" "),
+      ].join(" "),
+    ),
+  )
+  return [...new Set(terms)].filter((term) => document.has(term))
+}
+
+function rowToRecord(row: MemoryRow): MemoryRecord {
+  const facts = row.facts_json === null ? undefined : JSON.parse(row.facts_json)
+  const tags = JSON.parse(row.tags_json) as readonly string[]
+  const supersedes = row.supersedes_json === null ? undefined : JSON.parse(row.supersedes_json)
+  return {
+    id: row.id,
+    schemaVersion: 1,
+    scope: row.scope as MemoryRecord["scope"],
+    ownerId: row.owner_id,
+    ...(row.project_id === "" ? {} : { projectId: row.project_id }),
+    kind: row.kind as MemoryRecord["kind"],
+    title: row.title,
+    text: row.text,
+    ...(facts === undefined ? {} : { facts }),
+    ...(tags.length === 0 ? {} : { tags }),
+    source: JSON.parse(row.source_json),
+    confidence: Number(row.confidence),
+    sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
+    ...(row.valid_from === null ? {} : { validFrom: row.valid_from }),
+    ...(row.valid_to === null ? {} : { validTo: row.valid_to }),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(supersedes === undefined ? {} : { supersedes }),
+    ...(row.checksum === null ? {} : { checksum: row.checksum }),
+  }
+}
+
+/**
+ * SQLite FTS5 backed store (prototype).
+ *
+ * Records, tags and the full-text index live in one SQLite file. Writes run in
+ * `BEGIN IMMEDIATE` transactions; readers use WAL, so the server and CLI can
+ * share the file without the JSON snapshot's read-refresh dance. Search uses
+ * the same unigram/bigram tokenizer as `TextIndex`; FTS5 BM25 ranks with the
+ * title weighted 3x. Probe-only for now: ranking lacks the in-memory phrase
+ * bonus, and `node:sqlite` requires Node's experimental SQLite module.
+ */
+export class SqliteTextStore implements TextMemoryStore {
+  private readonly db: DatabaseSync
+
+  private constructor(db: DatabaseSync) {
+    this.db = db
+  }
+
+  static async open(filePath: string): Promise<SqliteTextStore> {
+    await mkdir(dirname(filePath), { recursive: true })
+    // Loaded lazily: importing node:sqlite prints an experimental warning, and
+    // the default JSON store must not pay that cost on every CLI invocation.
+    const { DatabaseSync } = await import("node:sqlite")
+    const db = new DatabaseSync(filePath)
+    db.exec("PRAGMA journal_mode = WAL")
+    db.exec("PRAGMA busy_timeout = 5000")
+    const store = new SqliteTextStore(db)
+    store.migrate()
+    return store
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_records (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        facts_json TEXT,
+        tags_json TEXT NOT NULL,
+        source_json TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        sensitivity TEXT NOT NULL,
+        valid_from TEXT,
+        valid_to TEXT,
+        valid_from_ms INTEGER,
+        valid_to_ms INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        supersedes_json TEXT,
+        checksum TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_scope
+        ON memory_records(scope, owner_id, project_id);
+      CREATE INDEX IF NOT EXISTS idx_memory_updated
+        ON memory_records(updated_at_ms DESC);
+      CREATE TABLE IF NOT EXISTS memory_tags (
+        record_id TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        PRIMARY KEY (record_id, tag)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_tags_tag ON memory_tags(tag);
+      CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+        record_id UNINDEXED,
+        title_tokens,
+        body_tokens,
+        tokenize = 'unicode61'
+      );
+    `)
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  async upsert(record: MemoryRecord): Promise<void> {
+    this.transaction(() => this.upsertSync(record))
+  }
+
+  async upsertMany(records: readonly MemoryRecord[]): Promise<void> {
+    this.transaction(() => {
+      for (const record of records) this.upsertSync(record)
+    })
+  }
+
+  private upsertSync(record: MemoryRecord): void {
+    const tags = record.tags ?? []
+    const facts = record.facts === undefined ? null : JSON.stringify(record.facts)
+    const supersedes =
+      record.supersedes === undefined ? null : JSON.stringify(record.supersedes)
+    const validFromMs = toMillis(record.validFrom)
+    const validToMs = toMillis(record.validTo)
+    const updatedAtMs = toMillis(record.updatedAt) ?? 0
+
+    this.db
+      .prepare(
+        `INSERT INTO memory_records (
+           id, scope, owner_id, project_id, kind, title, text, facts_json,
+           tags_json, source_json, confidence, sensitivity, valid_from, valid_to,
+           valid_from_ms, valid_to_ms, created_at, updated_at, updated_at_ms,
+           supersedes_json, checksum
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           scope = excluded.scope,
+           owner_id = excluded.owner_id,
+           project_id = excluded.project_id,
+           kind = excluded.kind,
+           title = excluded.title,
+           text = excluded.text,
+           facts_json = excluded.facts_json,
+           tags_json = excluded.tags_json,
+           source_json = excluded.source_json,
+           confidence = excluded.confidence,
+           sensitivity = excluded.sensitivity,
+           valid_from = excluded.valid_from,
+           valid_to = excluded.valid_to,
+           valid_from_ms = excluded.valid_from_ms,
+           valid_to_ms = excluded.valid_to_ms,
+           created_at = excluded.created_at,
+           updated_at = excluded.updated_at,
+           updated_at_ms = excluded.updated_at_ms,
+           supersedes_json = excluded.supersedes_json,
+           checksum = excluded.checksum`,
+      )
+      .run(
+        record.id,
+        record.scope,
+        record.ownerId,
+        record.projectId ?? "",
+        record.kind,
+        record.title,
+        record.text,
+        facts,
+        JSON.stringify(tags),
+        JSON.stringify(record.source),
+        record.confidence,
+        record.sensitivity,
+        record.validFrom ?? null,
+        record.validTo ?? null,
+        validFromMs,
+        validToMs,
+        record.createdAt,
+        record.updatedAt,
+        updatedAtMs,
+        supersedes,
+        record.checksum ?? null,
+      )
+
+    this.db.prepare("DELETE FROM memory_tags WHERE record_id = ?").run(record.id)
+    const insertTag = this.db.prepare(
+      "INSERT OR IGNORE INTO memory_tags (record_id, tag) VALUES (?, ?)",
+    )
+    for (const tag of tags) insertTag.run(record.id, tag)
+
+    this.db.prepare("DELETE FROM memory_fts WHERE record_id = ?").run(record.id)
+    this.db
+      .prepare(
+        "INSERT INTO memory_fts (record_id, title_tokens, body_tokens) VALUES (?, ?, ?)",
+      )
+      .run(
+        record.id,
+        uniqueTokens([record.title]),
+        uniqueTokens([
+          record.text,
+          factValuesText(record.facts),
+          tags.join(" "),
+        ]),
+      )
+  }
+
+  async get(id: string): Promise<MemoryRecord | null> {
+    const row = this.db
+      .prepare("SELECT * FROM memory_records WHERE id = ?")
+      .get(id) as unknown as MemoryRow | undefined
+    return row === undefined ? null : rowToRecord(row)
+  }
+
+  async delete(id: string): Promise<void> {
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM memory_fts WHERE record_id = ?").run(id)
+      this.db.prepare("DELETE FROM memory_tags WHERE record_id = ?").run(id)
+      this.db.prepare("DELETE FROM memory_records WHERE id = ?").run(id)
+    })
+  }
+
+  async deleteScope(scope: MemoryScopeRef): Promise<number> {
+    return this.transaction(() => {
+      const match = "SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?"
+      const params = [scope.scope, scope.ownerId, scope.projectId ?? ""]
+      const rows = this.db.prepare(match).all(...params) as unknown as readonly {
+        id: string
+      }[]
+      if (rows.length === 0) return 0
+      this.db
+        .prepare(
+          "DELETE FROM memory_fts WHERE record_id IN (SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?)",
+        )
+        .run(...params)
+      this.db
+        .prepare(
+          "DELETE FROM memory_tags WHERE record_id IN (SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?)",
+        )
+        .run(...params)
+      this.db
+        .prepare("DELETE FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?")
+        .run(...params)
+      return rows.length
+    })
+  }
+
+  async search(query: MemoryQuery): Promise<readonly MemoryHit[]> {
+    const limit = resolveLimit(query.limit)
+    const now = query.now ?? new Date().toISOString()
+    const where: string[] = [
+      "memory_records.scope = ?",
+      "memory_records.owner_id = ?",
+      "memory_records.project_id = ?",
+    ]
+    const params: (string | number)[] = [
+      query.scope.scope,
+      query.scope.ownerId,
+      query.scope.projectId ?? "",
+    ]
+
+    if (query.includeSensitive !== true) {
+      where.push("memory_records.sensitivity <> 'secret'")
+    }
+    if (query.includeExpired !== true) {
+      where.push("(memory_records.valid_to_ms IS NULL OR memory_records.valid_to_ms > ?)")
+      params.push(Date.parse(now))
+    }
+    if (query.kinds !== undefined && query.kinds.length > 0) {
+      where.push(`memory_records.kind IN (${query.kinds.map(() => "?").join(", ")})`)
+      params.push(...query.kinds)
+    }
+    if (query.minConfidence !== undefined) {
+      where.push("memory_records.confidence >= ?")
+      params.push(query.minConfidence)
+    }
+    if (query.tags !== undefined && query.tags.length > 0) {
+      where.push(
+        `EXISTS (
+           SELECT 1 FROM memory_tags
+           WHERE memory_tags.record_id = memory_records.id
+             AND memory_tags.tag IN (${query.tags.map(() => "?").join(", ")})
+         )`,
+      )
+      params.push(...query.tags)
+    }
+
+    const terms = [...new Set(tokenize(query.text))]
+    let sql: string
+    if (terms.length > 0) {
+      where.push("memory_fts MATCH ?")
+      params.push(ftsQuery(query.text, terms))
+      sql = `SELECT memory_records.*, bm25(memory_fts, 0.0, 3.0, 1.0) AS rank
+             FROM memory_records
+             JOIN memory_fts ON memory_fts.record_id = memory_records.id
+             WHERE ${where.join(" AND ")}
+             ORDER BY rank ASC, memory_records.updated_at_ms DESC, memory_records.id ASC
+             LIMIT ?`
+    } else {
+      sql = `SELECT memory_records.*
+             FROM memory_records
+             WHERE ${where.join(" AND ")}
+             ORDER BY memory_records.updated_at_ms DESC, memory_records.id ASC
+             LIMIT ?`
+    }
+    params.push(limit)
+
+    const rows = this.db.prepare(sql).all(...params) as unknown as readonly MemoryRow[]
+    return rows.map((row) => {
+      const record = rowToRecord(row)
+      return {
+        record,
+        score: terms.length === 0 ? 0 : -Number(row.rank ?? 0),
+        matchedTerms: matchedTermsFor(record, terms),
+      }
+    })
+  }
+
+  async listAll(): Promise<readonly MemoryRecord[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM memory_records ORDER BY id ASC")
+      .all() as unknown as readonly MemoryRow[]
+    return rows.map(rowToRecord)
+  }
+
+  async stats(): Promise<MemoryStoreStats> {
+    const rows = this.db
+      .prepare("SELECT scope, owner_id, project_id, kind, source_json FROM memory_records")
+      .all() as unknown as readonly {
+      scope: string
+      owner_id: string
+      project_id: string
+      kind: string
+      source_json: string
+    }[]
+
+    const byScope: Record<string, number> = {}
+    const byKind: Record<string, number> = {}
+    const bySource: Record<string, number> = {}
+    for (const row of rows) {
+      const key = scopeKey({
+        scope: row.scope as MemoryRecord["scope"],
+        ownerId: row.owner_id,
+        ...(row.project_id === "" ? {} : { projectId: row.project_id }),
+      })
+      byScope[key] = (byScope[key] ?? 0) + 1
+      byKind[row.kind] = (byKind[row.kind] ?? 0) + 1
+      const source = JSON.parse(row.source_json) as MemoryRecord["source"]
+      const client = source.client?.trim() || "unknown"
+      bySource[client] = (bySource[client] ?? 0) + 1
+    }
+    return { total: rows.length, byScope, byKind, bySource }
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      const result = operation()
+      this.db.exec("COMMIT")
+      return result
+    } catch (error) {
+      this.db.exec("ROLLBACK")
+      throw error
+    }
+  }
+}
