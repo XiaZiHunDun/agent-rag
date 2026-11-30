@@ -323,10 +323,14 @@ agent-rag stats --by-kind --by-source
 
 `--since` / `--until` 接受 `Date` 可解析的时间值。**纯日期** `YYYY-MM-DD` 按
 **本机时区**解释：`--since` 取当天 `00:00:00.000`，`--until` 取当天
-`23:59:59.999`，因此 `--until 2026-01-01` 会包含当天全天的记录。含时间或时区的值
-（例如 ISO 时间 `2026-01-01T00:00:00Z`）仍按 `Date` 解析。纯日期会严格校验日历，
-`2026-02-30`、`2026-13-01` 等非法日期报 `invalid --since` / `invalid --until`；
-其他非法时间同样报错。`--since` 晚于 `--until` 也会报错。
+`23:59:59.999`，因此 `--until 2026-01-01` 会包含当天全天的记录。任何以
+`YYYY-MM-DD` 开头且后接 `T`、空格或字符串结束的值（纯日期及 ISO 日期时间等），都会
+**先校验年月日（含闰年）**：`2026-02-30`、`2026-02-29T12:00:00+08:00`、
+`2026-04-31T00:00:00Z` 等非法日期报 `invalid --since` / `invalid --until`
+（`not a valid calendar date`），以 1 退出且不写输出文件。校验通过后，含时间或时区的值
+（例如 `2026-02-28T23:00:00+08:00` 或 ISO 时间 `2026-01-01T00:00:00Z`）仍按
+`Date` 解析；其他可被 `Date` 解析的格式保持原行为。其他非法时间同样报错。
+`--since` 晚于 `--until` 也会报错。
 
 ```bash
 agent-rag export --out ~/agent-rag-backup.jsonl
@@ -511,7 +515,7 @@ CLI 进程的退出码约定如下：
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间。 |
-| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--since` / `--until` 必须是 `Date` 可解析的值，纯日期 `YYYY-MM-DD` 需是合法日历日期并按本机时区解释，且 `--source` 不能为空。 |
+| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--since` / `--until` 必须是 `Date` 可解析的值，以 `YYYY-MM-DD` 开头（后接 `T`、空格或结束）的值还需是合法日历日期（含闰年）并按本机时区解释纯日期，非法时报 `not a valid calendar date` 且不写文件，且 `--source` 不能为空。 |
 | `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
 | `refusing to delete memory without --yes` | 整域删除未带确认。 | 先用 `--dry-run` 预览匹配条数，确认后加 `--yes`。 |
 

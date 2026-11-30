@@ -147,11 +147,13 @@ export options:
                           YYYY-MM-DD means local 00:00:00.000 that day
   --until <time>          Only records with createdAt <= time; a pure
                           YYYY-MM-DD means local 23:59:59.999 (whole day)
-                          Values with a time or timezone are parsed by Date.
-                          Invalid calendar dates are rejected. --since/--until
-                          are inclusive and combine with the other filters
-                          using AND; no match still writes an empty JSONL
-                          and exits 0
+                          A value starting with YYYY-MM-DD followed by T, a
+                          space or the end is validated as a calendar date
+                          first (including leap years); an invalid date is
+                          rejected. Values with a time or timezone are then
+                          parsed by Date. --since/--until are inclusive and
+                          combine with the other filters using AND; no match
+                          still writes an empty JSONL and exits 0
   --force                 Overwrite the destination if it already exists
 
 import options:
@@ -355,7 +357,7 @@ function parseExportSource(raw: string | undefined): string | undefined {
   return source
 }
 
-const PURE_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+const DATE_PREFIX_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?=[T ]|$)/
 
 function daysInMonth(year: number, month: number): number {
   if (month === 2) {
@@ -366,32 +368,39 @@ function daysInMonth(year: number, month: number): number {
 }
 
 /**
- * Parse a pure `YYYY-MM-DD` value in the host's local timezone.
- * Returns undefined when the value is not a pure date, so callers can fall
- * back to Date.parse for values that carry a time or timezone.
+ * Validate the leading `YYYY-MM-DD` of a value followed by `T`, a space or the
+ * end of the string. Returns undefined for other formats so callers keep the
+ * original Date.parse behavior.
  */
-function parsePureDate(
+function parseDatePrefix(
   name: "--since" | "--until",
-  raw: string,
-  boundary: "start" | "end",
-): number | undefined {
-  const match = PURE_DATE_PATTERN.exec(raw)
+  value: string,
+): { year: number; month: number; day: number; pure: boolean } | undefined {
+  const match = DATE_PREFIX_PATTERN.exec(value)
   if (!match) return undefined
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
   if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
-    throw new Error(`invalid ${name}: ${raw} (not a valid calendar date)`)
+    throw new Error(`invalid ${name}: ${value} (not a valid calendar date)`)
   }
+  return { year, month, day, pure: match[0].length === value.length }
+}
+
+/** Convert a validated pure date to the local start or end of that day. */
+function localDateBoundary(
+  date: { year: number; month: number; day: number },
+  boundary: "start" | "end",
+): number {
   // setFullYear avoids the Date constructor's 1900 offset for years 0-99.
-  const date = new Date(0)
-  date.setFullYear(year, month - 1, day)
+  const value = new Date(0)
+  value.setFullYear(date.year, date.month - 1, date.day)
   if (boundary === "start") {
-    date.setHours(0, 0, 0, 0)
+    value.setHours(0, 0, 0, 0)
   } else {
-    date.setHours(23, 59, 59, 999)
+    value.setHours(23, 59, 59, 999)
   }
-  return date.getTime()
+  return value.getTime()
 }
 
 function parseExportTime(
@@ -404,8 +413,8 @@ function parseExportTime(
   if (!value) {
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)
   }
-  const pureDate = parsePureDate(name, value, boundary)
-  if (pureDate !== undefined) return pureDate
+  const prefix = parseDatePrefix(name, value)
+  if (prefix?.pure) return localDateBoundary(prefix, boundary)
   const timestamp = Date.parse(value)
   if (!Number.isFinite(timestamp)) {
     throw new Error(`invalid ${name}: ${raw} (expected a Date-parsable value)`)

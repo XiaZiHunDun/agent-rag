@@ -378,6 +378,51 @@ test("export rejects invalid calendar dates in pure-date form", () => {
   }
 })
 
+test("export validates the calendar date before parsing date-time values", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-bad-datetime-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { newUser } = seedTimed(dir, dataDir)
+    const invalidValues = [
+      "2026-02-30T00:00:00Z",
+      "2026-02-29T12:00:00+08:00",
+      "2026-04-31T00:00:00Z",
+    ]
+
+    for (const value of invalidValues) {
+      for (const flag of ["--since", "--until"] as const) {
+        const out = join(dir, `${value.replaceAll(/[:+]/g, "-")}-${flag.slice(2)}.jsonl`)
+        const result = runCli("export", "--data-dir", dataDir, "--out", out, flag, value)
+        assert.equal(result.status, 1, `${flag} ${value} should exit 1`)
+        assert.ok(
+          result.stderr.includes(`invalid ${flag}: ${value} (not a valid calendar date)`),
+          result.stderr,
+        )
+        assert.equal(existsSync(out), false, `${flag} ${value} must not create the output file`)
+      }
+    }
+
+    const out = join(dir, "valid.jsonl")
+    const valid = runCli(
+      "export",
+      "--data-dir",
+      dataDir,
+      "--out",
+      out,
+      "--since",
+      "2026-02-28T23:00:00+08:00",
+    )
+    assert.equal(valid.status, 0, valid.stderr)
+    assert.deepEqual(
+      readJsonl(out).map((record) => record.id),
+      [newUser.id],
+      "a valid date-time value must still be parsed and exported normally",
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("import is idempotent by id and round-trips the exact export", () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-import-"))
   try {
