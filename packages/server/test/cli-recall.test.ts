@@ -71,6 +71,10 @@ test("recall filters by one or more --kind values", () => {
       "mem-convention",
       "mem-decision",
     ])
+    assert.deepEqual(
+      recallIds(dataDir, "--kind", " convention ", "--kind", "convention", "发布"),
+      ["mem-convention"],
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -91,6 +95,10 @@ test("recall filters by one or more --tag values", () => {
       "mem-gateway",
       "mem-release",
     ])
+    assert.deepEqual(
+      recallIds(dataDir, "--tag", " release ", "--tag", "release"),
+      ["mem-release"],
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

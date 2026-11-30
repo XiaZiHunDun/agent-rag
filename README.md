@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 118 个测试
+pnpm test          # 150 个测试
 pnpm typecheck
 ```
 
@@ -60,13 +60,16 @@ MCP 客户端配置示例：
 | `memory_report_task` | 任务结束后上报目标、摘要、状态与抽取的项目知识 |
 | `memory_report_session` | 上报会话摘要、画像字段与显式事实 |
 | `project_resolve` | remote / 路径 / 名称 → 稳定 projectId |
-| `memory_stats` | 记忆规模统计 |
+| `memory_stats` | 记忆规模统计（可选按 kind / source 展开） |
 
 `memory_context` 支持 `includeSensitive`，`maxChars` 必须是 >= 200 的整数；
-`memory_recall` 支持 `kinds`（按 `MemoryKind` 枚举校验）、`tags`（any-of）、
-`minConfidence`、`includeSensitive` 与 `includeExpired`，这些过滤条件会原样下传
-到召回逻辑。`memory_remember` 的 `kind` 与 `sensitivity` 在 MCP 参数层使用枚举
-校验，非法值直接报错。
+`memory_recall` 支持 `kinds`（按 `MemoryKind` 校验）、`tags`（any-of）、
+`minConfidence`、`includeSensitive` 与 `includeExpired`。`kinds` / `tags` 在
+service 层 trim 后去重，空元素仍报错，CLI、HTTP、MCP 行为一致。
+`memory_remember` 的 `kind` 与 `sensitivity` 会在写入前校验，非法值直接报错。
+
+`memory_stats` 默认只返回 `total` 与 `byScope`；传 `byKind: true` /
+`bySource: true` 才追加对应分组，与 CLI `stats --by-kind --by-source` 对齐。
 
 ### 作为 HTTP 服务运行
 
@@ -114,7 +117,7 @@ agent-rag recall --owner user_me --project . 发布 \
   --kind convention --kind decision --tag release --min-confidence 0.5
 agent-rag recall --owner user_me --project . 发布 --limit 20
 agent-rag recall --owner user_me --include-sensitive --include-expired
-agent-rag stats
+agent-rag stats --by-kind --by-source
 agent-rag forget --owner user_me --project . --yes
 agent-rag export --out ~/agent-rag-backup.jsonl
 agent-rag export --out ~/agent-rag-backup.jsonl \

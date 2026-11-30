@@ -109,9 +109,11 @@ Authorization: Bearer <token>
 
 不传 `projectId` 时检索 user scope，传入则检索 project scope。响应 `{ "hits": MemoryHit[] }`。
 
-过滤参数会由 service 统一校验：`limit` 必须是 1..50 的整数，`minConfidence`
-必须在 0..1 之间，`kinds` 中每项必须是已定义的 kind，`tags` 必须是非空数组且
-每项为非空字符串。任一参数非法时返回 `400`，不会静默回退到默认值。
+过滤参数会由 service 统一校验与归一：`limit` 必须是 1..50 的整数，
+`minConfidence` 必须在 0..1 之间，`kinds` 中每项 trim 后必须是已定义的 kind，
+`tags` 必须是非空数组且每项 trim 后非空。`kinds` / `tags` 会按首次出现的顺序
+去重；空元素仍返回 `400`，不会被静默丢弃。该归一逻辑由 service 共享，
+CLI、HTTP、MCP 行为一致。
 
 ### POST /v1/remember
 
@@ -212,6 +214,8 @@ Authorization: Bearer <token>
 ```
 
 `bySource` 按 `source.client` 聚合；缺失或空白 `source.client` 的记录计入 `unknown`。
+HTTP 接口始终返回 store 能提供的全部字段；CLI `stats` 与 MCP `memory_stats`
+默认只输出 `total` 与 `byScope`，需要时再分别展开。
 
 ### 状态码
 
@@ -237,14 +241,18 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | `memory_report_task` | `taskId`, `goal`, `summary`, `status`, `projectId?`, `project?`, `changedFiles?`, `tests?`, `items?` | `{ projectId, written, recordIds, issues }` |
 | `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?` | `{ written, recordIds, issues }` |
 | `project_resolve` | `remoteUrl?`, `localPath?`, `name?` | `ProjectIdentity` |
-| `memory_stats` | 无 | `{ total, byScope, byKind, bySource }` |
+| `memory_stats` | `byKind?`, `bySource?` | 默认 `{ total, byScope }`；对应参数为 `true` 时追加 `byKind` / `bySource` |
 
-`memory_recall` 的 `kinds` 使用 `MemoryKind` 枚举校验，非法 kind 会在 MCP 参数
-校验阶段报错；`tags`、`minConfidence`、`includeSensitive`、`includeExpired`
-与 `limit` 会下传到同一 service 召回逻辑。`memory_context` 的
-`includeSensitive` 会同时作用于用户记忆与项目记忆的注入查询，`maxChars` 必须
-是 >= 200 的整数。`memory_remember` 的 `kind` 与 `sensitivity` 同样使用枚举
-校验，非法值在 MCP 参数校验阶段报错。
+`memory_stats` 与 CLI `stats` 对齐：默认只返回 `total` 与 `byScope`；只有
+`byKind` / `bySource` 显式为 `true` 时才追加对应分组，显式 `false` 或省略均
+不返回（store 无法提供时以空对象表示）。
+
+`memory_recall` 的 `kinds` / `tags` 由 service 在 trim 后按首次出现顺序去重，
+空元素仍报错，CLI、HTTP、MCP 行为一致；`tags` 为 any-of，`minConfidence`、
+`includeSensitive`、`includeExpired` 与 `limit` 也下传到同一 service 召回逻辑。
+`memory_context` 的 `includeSensitive` 会同时作用于用户记忆与项目记忆的注入
+查询，`maxChars` 必须是 >= 200 的整数。`memory_remember` 的 `kind` 与
+`sensitivity` 同样在写入前校验，非法值直接报错。
 
 推荐的助手侧调用顺序：
 
@@ -282,16 +290,18 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 
 过滤选项：
 
-- `--kind <kind>`：按 kind 过滤，可重复；多个 kind 为 any-of。
-- `--tag <tag>`：按 tag 过滤，可重复；多个 tag 为 any-of（命中任一即可）。
+- `--kind <kind>`：按 kind 过滤，可重复；多个 kind 为 any-of，trim 后去重。
+- `--tag <tag>`：按 tag 过滤，可重复；多个 tag 为 any-of（命中任一即可），
+  trim 后去重。
 - `--min-confidence <0-1>`：仅返回 `confidence >= n` 的记录，边界值包含在内。
 - `--include-expired`：包含 `validTo` 已过期的记录；默认过滤。
 - `--include-sensitive`：包含 `sensitivity=secret` 的记录；默认过滤。
 - `--limit <n>`：最多返回 n 条，必须是 1..50 的整数，默认 10。
 
-`--kind` / `--tag` 对 `recall` 可重复传入；`remember --kind` 仍是单值选项。
-非法 `--kind`、空 `--tag`、`--min-confidence` 超出 0..1 或 `--limit` 不是
-1..50 的整数时，命令在 stderr 报 `[agent-rag] invalid --...` 并以 1 退出。
+`--kind` / `--tag` 对 `recall` 可重复传入，值会先 trim 再去重；`remember --kind`
+仍是单值选项。非法 `--kind`、trim 后为空的 `--tag`、`--min-confidence` 超出
+0..1 或 `--limit` 不是 1..50 的整数时，命令在 stderr 报
+`[agent-rag] invalid --...` 并以 1 退出。
 
 ```bash
 # kind / tag 组合过滤（多个值为 any-of）

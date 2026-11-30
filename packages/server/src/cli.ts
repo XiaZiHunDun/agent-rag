@@ -108,8 +108,8 @@ inject options:
   --include-sensitive     Include sensitivity=secret records
 
 recall options:
-  --kind <kind>           Filter by memory kind; repeat for any-of
-  --tag <tag>             Filter by tag; repeat for any-of
+  --kind <kind>           Filter by memory kind; repeat for any-of (trimmed, deduped)
+  --tag <tag>             Filter by tag; repeat for any-of (trimmed, deduped)
   --min-confidence <n>    Only records with confidence >= n (0..1)
   --include-expired       Include records whose validTo has passed
   --include-sensitive     Include sensitivity=secret records
@@ -770,7 +770,8 @@ function parseRecallKinds(
         `invalid --kind: ${value} (expected one of ${[...RECALL_KINDS].join("|")})`,
       )
     }
-    if (!kinds.includes(kind as MemoryKind)) kinds.push(kind as MemoryKind)
+    // service.recall trims and deduplicates the final query for every transport.
+    kinds.push(kind as MemoryKind)
   }
   return kinds
 }
@@ -781,7 +782,8 @@ function parseRecallTags(raw: readonly string[] | undefined): readonly string[] 
   for (const value of raw) {
     const tag = value.trim()
     if (!tag) throw new Error("invalid --tag: tag must be a non-empty string")
-    if (!tags.includes(tag)) tags.push(tag)
+    // service.recall trims and deduplicates the final query for every transport.
+    tags.push(tag)
   }
   return tags
 }

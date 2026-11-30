@@ -140,14 +140,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         projectId: z.string().optional(),
         limit: z.number().int().positive().max(50).optional(),
         kinds: z
-          .array(memoryKindSchema)
+          .array(z.string())
           .optional()
-          .describe("Filter by memory kind; any-of"),
+          .describe("Filter by memory kind; any-of. Values are trimmed and deduplicated"),
         tags: z
-          .array(z.string().min(1))
+          .array(z.string())
           .min(1)
           .optional()
-          .describe("Filter by tag; any-of"),
+          .describe("Filter by tag; any-of. Values are trimmed and deduplicated"),
         minConfidence: z.number().min(0).max(1).optional(),
         includeSensitive: z.boolean().optional(),
         includeExpired: z.boolean().optional(),
@@ -161,7 +161,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         text: args.text,
         ...(scope === "project" && projectId ? { projectId } : {}),
         ...(args.limit === undefined ? {} : { limit: args.limit }),
-        ...(args.kinds === undefined ? {} : { kinds: args.kinds }),
+        ...(args.kinds === undefined
+          ? {}
+          : { kinds: args.kinds as RecallRequest["kinds"] }),
         ...(args.tags === undefined ? {} : { tags: args.tags }),
         ...(args.minConfidence === undefined ? {} : { minConfidence: args.minConfidence }),
         ...(args.includeSensitive === undefined
@@ -363,10 +365,30 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     "memory_stats",
     {
       title: "Memory statistics",
-      description: "Return record counts grouped by scope.",
-      inputSchema: {},
+      description:
+        "Return record counts grouped by scope. Request byKind or bySource to add those breakdowns.",
+      inputSchema: {
+        byKind: z
+          .boolean()
+          .optional()
+          .describe("Include per-kind record counts; defaults to false"),
+        bySource: z
+          .boolean()
+          .optional()
+          .describe(
+            "Include per-source.client record counts; missing clients count as unknown; defaults to false",
+          ),
+      },
     },
-    async () => textResult(await service.stats()),
+    async (args) => {
+      const stats = await service.stats()
+      return textResult({
+        total: stats.total,
+        byScope: stats.byScope,
+        ...(args.byKind === true ? { byKind: stats.byKind ?? {} } : {}),
+        ...(args.bySource === true ? { bySource: stats.bySource ?? {} } : {}),
+      })
+    },
   )
 
   return server
