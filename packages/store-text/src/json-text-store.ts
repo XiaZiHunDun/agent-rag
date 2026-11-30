@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import {
+  chmod,
   mkdir,
   open as openFile,
   readFile,
@@ -304,8 +305,15 @@ export class JsonTextStore implements TextMemoryStore {
     await mkdir(dirname(this.filePath), { recursive: true })
     const tempPath = `${this.filePath}.${randomUUID()}.tmp`
     try {
-      await writeFile(tempPath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8")
+      await writeFile(tempPath, `${JSON.stringify(snapshot, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      })
       await rename(tempPath, this.filePath)
+      // The snapshot holds memory content, so it is always owner-only. The
+      // explicit chmod also tightens a pre-existing file whose wider mode
+      // rename would otherwise preserve.
+      await chmod(this.filePath, 0o600)
     } catch (error) {
       await unlink(tempPath).catch(() => {})
       throw error

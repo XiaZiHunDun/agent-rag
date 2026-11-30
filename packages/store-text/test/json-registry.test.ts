@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, test } from "node:test"
@@ -13,6 +13,43 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
+})
+
+function fileMode(path: string): number {
+  return statSync(path).mode & 0o777
+}
+
+async function withUmask<T>(mask: number, run: () => Promise<T>): Promise<T> {
+  const previous = process.umask(mask)
+  try {
+    return await run()
+  } finally {
+    process.umask(previous)
+  }
+}
+
+test("creates the registry file with owner-only permissions", async () => {
+  const file = join(dir, "projects.json")
+  // A permissive umask must not leak local project paths to other users.
+  await withUmask(0, async () => {
+    const registry = await JsonProjectRegistry.open(file)
+    await registry.resolve({ remoteUrl: "https://github.com/example/repo" })
+  })
+
+  assert.equal(fileMode(file), 0o600)
+})
+
+test("overwriting an existing 0644 registry leaves it at 0600", async () => {
+  const file = join(dir, "projects.json")
+  writeFileSync(file, `${JSON.stringify({ version: 1, identities: [] })}\n`)
+  chmodSync(file, 0o644)
+
+  await withUmask(0, async () => {
+    const registry = await JsonProjectRegistry.open(file)
+    await registry.resolve({ remoteUrl: "https://github.com/example/repo" })
+  })
+
+  assert.equal(fileMode(file), 0o600)
 })
 
 test("persists identities and reuses them after reopen", async () => {
