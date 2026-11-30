@@ -119,7 +119,7 @@ remember options:
   --kind <kind>           Single value: profile|preference|decision|...
   --title <title> --text <text>
   --scope user|project    Default: project when a project id is known
-  --tag <tag>             Repeatable
+  --tag <tag>             Repeatable; trimmed, deduped, empty rejected
   --sensitivity <level>   normal|private|secret
 
 stats options:

@@ -203,6 +203,54 @@ test("recall trims and deduplicates kinds and tags over HTTP", async () => {
   }
 })
 
+test("remember trims and deduplicates tags over HTTP", async () => {
+  const app = await startServer()
+  try {
+    const remembered = await fetch(`${app.baseUrl}/v1/remember`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        kind: "convention",
+        title: "发布标签",
+        text: "发布使用 release 分支",
+        tags: [" release ", "release"],
+      }),
+    })
+    assert.equal(remembered.status, 200)
+    const { record } = (await remembered.json()) as {
+      record: { id: string; tags?: string[] }
+    }
+    assert.deepEqual(record.tags, ["release"])
+
+    const recalled = await fetch(`${app.baseUrl}/v1/recall`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerId: "user-1", text: "发布", tags: ["release"] }),
+    })
+    assert.equal(recalled.status, 200)
+    const { hits } = (await recalled.json()) as { hits: { record: { id: string } }[] }
+    assert.ok(hits.some((hit) => hit.record.id === record.id))
+
+    const invalid = await fetch(`${app.baseUrl}/v1/remember`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        kind: "note",
+        title: "空标签",
+        text: "不应写入",
+        tags: [" release ", "   "],
+      }),
+    })
+    assert.equal(invalid.status, 400)
+    const error = (await invalid.json()) as { error: string }
+    assert.match(error.error, /tags must contain non-empty strings/)
+  } finally {
+    await app.close()
+  }
+})
+
 test("recall rejects invalid filters with HTTP 400", async () => {
   const app = await startServer()
   try {
