@@ -250,7 +250,7 @@ MCP server 通过 `agent-rag mcp --owner <id>` 启动，`--project <path>` 可�
 | `recall [query]` | 按作用域召回，支持 kind / tag / 置信度过滤与过期、敏感记录开关 |
 | `inject` | 生成可注入的上下文块 |
 | `stats [--by-kind] [--by-source]` | 输出记录计数 |
-| `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
+| `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--timezone <IANA>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
 | `import --in <path>` | 从 JSONL 按 id 幂等导入 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
 | `purge --expired [--dry-run] [--yes]` | 删除 `validTo` 已过期的记录（跨作用域） |
@@ -320,17 +320,28 @@ agent-rag stats --by-kind --by-source
 - `--source <client>`：只导出 `source.client` 严格等于 `<client>` 的记录；空值报错。
 - `--since <time>`：只导出 `createdAt >= time` 的记录（闭区间）。
 - `--until <time>`：只导出 `createdAt <= time` 的记录（闭区间）。
+- `--timezone <IANA>`：纯日期边界使用的 IANA 时区；默认进程本地时区。
 
-`--since` / `--until` 接受 `Date` 可解析的时间值。**纯日期** `YYYY-MM-DD` 按
-**本机时区**解释：`--since` 取当天 `00:00:00.000`，`--until` 取当天
-`23:59:59.999`，因此 `--until 2026-01-01` 会包含当天全天的记录。任何以
-`YYYY-MM-DD` 开头且后接 `T`、空格或字符串结束的值（纯日期及 ISO 日期时间等），都会
-**先校验年月日（含闰年）**：`2026-02-30`、`2026-02-29T12:00:00+08:00`、
-`2026-04-31T00:00:00Z` 等非法日期报 `invalid --since` / `invalid --until`
-（`not a valid calendar date`），以 1 退出且不写输出文件。校验通过后，含时间或时区的值
-（例如 `2026-02-28T23:00:00+08:00` 或 ISO 时间 `2026-01-01T00:00:00Z`）仍按
-`Date` 解析；其他可被 `Date` 解析的格式保持原行为。其他非法时间同样报错。
+`--since` / `--until` 接受 `Date` 可解析的时间值。**纯日期** `YYYY-M-D`（月、日
+各 1-2 位，如 `2026-2-3`）按 `--timezone` 指定的时区解释，默认**进程本地时区**：
+`--since` 取当天 `00:00:00.000`，`--until` 取当天 `23:59:59.999`，因此
+`--until 2026-01-01` 会包含当天全天的记录。显式 `--timezone UTC` 与
+`--timezone Asia/Shanghai` 得到不同的 UTC 边界；实现使用 `Intl`，结果不依赖
+CLI 进程自身的 `TZ`，跨机可复现。非法时区（如 `Mars/Olympus`）报
+`invalid --timezone` 并以 1 退出，不写输出文件。
+
+任何以 `YYYY-M-D` 开头且后接 `T`、`t`、空格或字符串结束的值（纯日期及 ISO
+日期时间等），都会**先校验年月日（含闰年）**：`2026-02-30`、
+`2026-2-30t00:00:00Z`、`2026-02-29T12:00:00+08:00`、`2026-04-31T00:00:00Z`
+等非法日期报 `invalid --since` / `invalid --until`（`not a valid calendar date`），
+以 1 退出且不写输出文件。校验通过后，含时间或时区的值（例如
+`2026-02-28T23:00:00+08:00` 或 ISO 时间 `2026-01-01T00:00:00Z`）仍按 `Date`
+解析；其他可被 `Date` 解析的格式保持原行为。其他非法时间同样报错。
 `--since` 晚于 `--until` 也会报错。
+
+`--since`、`--until`、`--timezone` 只属于 `export`；`stats`、`recall`、`inject`、
+`remember`、`forget`、`purge`、`import` 等命令传入时会由参数解析报
+`Unknown option` 并以 1 退出，不会静默忽略。
 
 ```bash
 agent-rag export --out ~/agent-rag-backup.jsonl
@@ -339,6 +350,10 @@ agent-rag export --data-dir /srv/agent-rag --out /tmp/memory.jsonl
 # 组合过滤：project scope、来源 dsh-wfxm、createdAt 在 2026 年内
 agent-rag export --out ~/agent-rag-2026.jsonl \
   --scope project --source dsh-wfxm --since 2026-01-01 --until 2026-12-31
+
+# 单数字月/日 + 指定时区（与进程 TZ 无关）
+agent-rag export --out ~/agent-rag-q1.jsonl \
+  --since 2026-1-1 --until 2026-3-31 --timezone Asia/Shanghai
 ```
 
 目标文件已存在时默认拒绝覆盖并以非 0 退出；确认覆盖需加 `--force`。
@@ -511,11 +526,11 @@ CLI 进程的退出码约定如下：
 | `refusing to overwrite existing file: <path> (use --force)` | `export --out` 的目标文件已存在。 | 换一个输出路径，或确认后加 `--force` 覆盖；`--force` 只属于 `export`。 |
 | `owner is required: pass --owner <id> or set AGENT_RAG_OWNER_ID` | 命令需要 owner，但没有传 `--owner`。 | 补 `--owner <id>`，或设置 `AGENT_RAG_OWNER_ID`；多助手复用时所有助手应使用同一个 owner。 |
 | `unknown command: <cmd>` | 子命令拼写错误，或把选项放在了命令位置。 | `agent-rag --help` 查看命令列表；命令必须是第一个参数，例如 `agent-rag stats --by-source`。 |
-| `Unknown option '--x'` / `Option '--x' argument missing` | 选项名拼错，或需要值的选项没有跟值。 | 对照 `agent-rag --help`；含空格的值要加引号；以 `-` 开头的参数可放在 `--` 之后作为位置参数。 |
+| `Unknown option '--x'` / `Option '--x' argument missing` | 选项名拼错、需要值的选项没有跟值，或把 `--since` / `--until` / `--timezone` 用在了 `export` 以外的命令。 | 对照 `agent-rag --help`；这三个时间选项仅 `export` 接受；含空格的值要加引号；以 `-` 开头的参数可放在 `--` 之后作为位置参数。 |
 | `export requires --out <path>` / `import requires --in <path>` / `purge requires --expired` | 缺少该子命令的必填选项。 | 补齐对应选项；`forget` 未带 `--id` / `--source` 时按整域删除处理，需要 `--owner` 与 `--yes`。 |
 | `forget accepts either --id or --source, not both` | 同时传了互斥选项。 | 按 id 删单条用 `--id`，按来源撤销用 `--source`，二选一。 |
 | `invalid --kind: ...` / `invalid --tag: ...` / `invalid --min-confidence: ...` | `recall` 的过滤参数非法。 | `--kind` 必须是已定义的 kind；`--tag` 不能为空；`--min-confidence` 需在 0..1 之间。 |
-| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--since` / `--until` 必须是 `Date` 可解析的值，以 `YYYY-MM-DD` 开头（后接 `T`、空格或结束）的值还需是合法日历日期（含闰年）并按本机时区解释纯日期，非法时报 `not a valid calendar date` 且不写文件，且 `--source` 不能为空。 |
+| `invalid --scope: ...` / `invalid --since: ...` / `invalid --until: ...` / `invalid --timezone: ...` | `export` 的过滤参数非法。 | `--scope` 只接受 `user` 或 `project`；`--source` 不能为空；`--timezone` 必须是合法 IANA 时区；`--since` / `--until` 必须是 `Date` 可解析的值，以 `YYYY-M-D` 开头（后接 `T`、`t`、空格或结束）的值还需是合法日历日期（含闰年），纯日期按 `--timezone`（默认本机时区）解释；非法时报 `not a valid calendar date` / `expected an IANA time zone` 且不写文件。 |
 | `--since must not be later than --until (...)` | `export` 的时间区间颠倒。 | 确认 `--since` 不晚于 `--until`；闭区间允许两者相同。 |
 | `refusing to delete memory without --yes` | 整域删除未带确认。 | 先用 `--dry-run` 预览匹配条数，确认后加 `--yes`。 |
 

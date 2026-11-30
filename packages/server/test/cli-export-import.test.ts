@@ -10,10 +10,14 @@ import { createMemoryRecord, type MemoryRecord } from "@agent-rag/core"
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url))
 
 function runCli(...args: readonly string[]) {
+  return runCliInTz("Asia/Shanghai", ...args)
+}
+
+function runCliInTz(timeZone: string, ...args: readonly string[]) {
   return spawnSync(process.execPath, ["--experimental-strip-types", cliPath, ...args], {
     encoding: "utf8",
     // Pin the timezone so pure-date local-day semantics are deterministic.
-    env: { ...process.env, TZ: "Asia/Shanghai" },
+    env: { ...process.env, TZ: timeZone },
   })
 }
 
@@ -159,7 +163,16 @@ function seedLocalDay(dir: string, dataDir: string): LocalDaySeed {
 }
 
 function exportIds(dataDir: string, out: string, args: readonly string[]): string[] {
-  const result = runCli("export", "--data-dir", dataDir, "--out", out, ...args)
+  return exportIdsInTz("Asia/Shanghai", dataDir, out, args)
+}
+
+function exportIdsInTz(
+  timeZone: string,
+  dataDir: string,
+  out: string,
+  args: readonly string[],
+): string[] {
+  const result = runCliInTz(timeZone, "export", "--data-dir", dataDir, "--out", out, ...args)
   assert.equal(result.status, 0, result.stderr)
   const payload = JSON.parse(result.stdout) as { exported: number; out: string }
   assert.equal(payload.out, out)
@@ -387,6 +400,13 @@ test("export validates the calendar date before parsing date-time values", () =>
       "2026-02-30T00:00:00Z",
       "2026-02-29T12:00:00+08:00",
       "2026-04-31T00:00:00Z",
+      // Lower-case t must reach the same calendar validation.
+      "2026-02-30t00:00:00Z",
+      "2026-04-31t12:00:00+08:00",
+      // Single-digit month/day prefixes must be validated too.
+      "2026-2-30T00:00:00Z",
+      "2026-2-30t00:00:00Z",
+      "2026-4-31t00:00:00Z",
     ]
 
     for (const value of invalidValues) {
@@ -418,6 +438,107 @@ test("export validates the calendar date before parsing date-time values", () =>
       [newUser.id],
       "a valid date-time value must still be parsed and exported normally",
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export accepts single-digit pure dates with the same whole-day bounds", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-single-digit-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { prevDayLast, dayStart, dayNoon, dayEnd, nextStart } = seedLocalDay(dir, dataDir)
+    const args = ["--since", "2026-2-1", "--until", "2026-2-1", "--timezone", "Asia/Shanghai"]
+    const ids = exportIds(dataDir, join(dir, "single-digit.jsonl"), args)
+
+    assert.deepEqual(
+      ids.sort(),
+      [dayStart.id, dayNoon.id, dayEnd.id].sort(),
+      "2026-2-1 must cover the whole day in the requested time zone",
+    )
+    assert.ok(!ids.includes(prevDayLast.id), "previous local day must be excluded")
+    assert.ok(!ids.includes(nextStart.id), "next local day must be excluded")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export --timezone changes pure-date boundaries independently of process TZ", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-timezone-"))
+  try {
+    const dataDir = join(dir, "data")
+    const { prevDayLast, dayStart, dayNoon, dayEnd, nextStart } = seedLocalDay(dir, dataDir)
+    const range = ["--since", "2026-02-01", "--until", "2026-02-01"]
+
+    // The explicit zone wins regardless of the CLI process's own TZ.
+    const shanghaiFromUtc = exportIdsInTz("UTC", dataDir, join(dir, "shanghai-utc.jsonl"), [
+      ...range,
+      "--timezone",
+      "Asia/Shanghai",
+    ])
+    const shanghaiFromNewYork = exportIdsInTz(
+      "America/New_York",
+      dataDir,
+      join(dir, "shanghai-new-york.jsonl"),
+      [...range, "--timezone", "Asia/Shanghai"],
+    )
+    assert.deepEqual(
+      shanghaiFromUtc.sort(),
+      [dayStart.id, dayNoon.id, dayEnd.id].sort(),
+      "Asia/Shanghai must start at 2026-01-31T16:00:00.000Z",
+    )
+    assert.deepEqual(
+      shanghaiFromNewYork.sort(),
+      shanghaiFromUtc,
+      "process TZ must not affect an explicit --timezone",
+    )
+
+    const utc = exportIdsInTz("Asia/Shanghai", dataDir, join(dir, "utc.jsonl"), [
+      ...range,
+      "--timezone",
+      "UTC",
+    ])
+    assert.deepEqual(
+      utc.sort(),
+      [dayNoon.id, dayEnd.id, nextStart.id].sort(),
+      "UTC must start at 2026-02-01T00:00:00.000Z",
+    )
+    assert.notDeepEqual(
+      utc,
+      shanghaiFromUtc,
+      "UTC and Asia/Shanghai must produce different day boundaries",
+    )
+    assert.ok(!utc.includes(prevDayLast.id))
+    assert.ok(!utc.includes(dayStart.id))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("export rejects an invalid --timezone without writing the output file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-export-bad-timezone-"))
+  try {
+    const dataDir = join(dir, "data")
+    seedLocalDay(dir, dataDir)
+
+    for (const value of ["Mars/Olympus", "Not/AZone", ""]) {
+      const out = join(dir, `bad-${value.replaceAll("/", "-") || "empty"}.jsonl`)
+      const result = runCli(
+        "export",
+        "--data-dir",
+        dataDir,
+        "--out",
+        out,
+        "--since",
+        "2026-02-01",
+        "--timezone",
+        value,
+      )
+      assert.equal(result.status, 1, `--timezone ${value || "<empty>"} should exit 1`)
+      assert.match(result.stderr, /invalid --timezone/)
+      assert.match(result.stderr, /expected an IANA time zone/)
+      assert.equal(existsSync(out), false, "an invalid time zone must not create the file")
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
