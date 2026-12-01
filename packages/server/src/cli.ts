@@ -18,6 +18,8 @@ import {
   type MemorySensitivity,
 } from "@agent-rag/core"
 import { createHttpServer } from "./http-server.ts"
+import { createAgentMemoryMirrorFromEnv, withAgentMemoryMirror } from "@agent-rag/store-text"
+import type { AgentMemoryMirror } from "@agent-rag/store-text"
 import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
 import { migrateJsonToSqlite } from "./migrate.ts"
 import { runMcpServer } from "./mcp-server.ts"
@@ -328,10 +330,13 @@ function createService(
   values: CliValues,
   projectId: string | undefined,
   projectRoots?: readonly string[],
+  mirror: AgentMemoryMirror | null = createAgentMemoryMirrorFromEnv(),
 ): AgentRagService {
   const ownerId = values.owner ?? values.user ?? process.env["AGENT_RAG_OWNER_ID"]
+  // POC dry-run (Slice CA): mirror confirmed writes into agentmemory and log
+  // shadow recalls. Unset URL keeps the previous behaviour exactly.
   return new AgentRagService({
-    store: stores.store,
+    store: withAgentMemoryMirror(stores.store, mirror),
     registry: stores.registry,
     ...(ownerId === undefined ? {} : { defaultOwnerId: ownerId }),
     defaultClient: values.client ?? process.env["AGENT_RAG_CLIENT"] ?? "cli",
@@ -361,7 +366,8 @@ async function commandServe(values: CliValues): Promise<void> {
   const stores = await loadStores(values)
   const projectRoots = parseProjectRoots(values)
   const projectId = await resolveProjectId(stores, values, projectRoots)
-  const service = createService(stores, values, projectId, projectRoots)
+  const mirror = createAgentMemoryMirrorFromEnv()
+  const service = createService(stores, values, projectId, projectRoots, mirror)
   const host = values.host ?? "127.0.0.1"
   const port = Number(values.port ?? 8787)
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -391,6 +397,20 @@ async function commandServe(values: CliValues): Promise<void> {
   if (projectId) console.log(`default project: ${projectId}`)
   if (!projectRoots) {
     console.warn(NO_PROJECT_ROOT_WARNING)
+  }
+  if (mirror !== null) {
+    // Seed agentmemory with records that predate the mirror or were missed
+    // while it was down; local store stays authoritative.
+    void stores.store.listAll()
+      .then((records) => mirror.reconcile(records))
+      .then(() => {
+        console.log(`agentmemory mirror: ${JSON.stringify(mirror.stats())}`)
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          `agentmemory mirror reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
   }
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {

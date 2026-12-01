@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 280 个测试
+pnpm test          # 289 个测试
 pnpm typecheck
 ```
 

@@ -10,3 +10,15 @@ export { JsonProjectRegistry } from "./json-project-registry.ts"
 export { PostgresTextStore } from "./postgres-text-store.ts"
 export type { SqlClient } from "./postgres-text-store.ts"
 export { SqliteTextStore } from "./sqlite-text-store.ts"
+export {
+  createAgentMemoryMirror,
+  createAgentMemoryMirrorFromEnv,
+  withAgentMemoryMirror,
+} from "./agentmemory-mirror.ts"
+export type {
+  AgentMemoryMirror,
+  AgentMemoryMirrorEvent,
+  AgentMemoryMirrorMode,
+  AgentMemoryMirrorOptions,
+  AgentMemoryMirrorStats,
+} from "./agentmemory-mirror.ts"
