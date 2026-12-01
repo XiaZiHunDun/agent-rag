@@ -8,7 +8,14 @@
  * response or fail a local write.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import type {
@@ -121,6 +128,33 @@ function normalizeForCompare(text: string): string {
   return text.replace(/\s+/g, "").trim().toLowerCase()
 }
 
+const CJK_SPLIT = /([\u3400-\u9fff]+)/
+const CJK_ONLY = /^[\u3400-\u9fff]+$/
+
+/**
+ * agentmemory indexes CJK text by bigrams and matches a query token as a
+ * whole, so a natural-language sentence like "日期按哪个时区算" finds nothing
+ * while "时区" does. Expand each CJK run into overlapping bigrams.
+ */
+export function toAgentMemoryQuery(text: string): string {
+  const tokens: string[] = []
+  for (const raw of text.replace(/[，。！？、；：,.!?;:]/g, " ").split(/\s+/)) {
+    if (raw === "") continue
+    for (const part of raw.split(CJK_SPLIT).filter((item) => item !== "")) {
+      if (!CJK_ONLY.test(part)) {
+        tokens.push(part)
+      } else if (part.length <= 2) {
+        tokens.push(part)
+      } else {
+        for (let index = 0; index < part.length - 1; index += 1) {
+          tokens.push(part.slice(index, index + 2))
+        }
+      }
+    }
+  }
+  return tokens.length === 0 ? text : tokens.join(" ")
+}
+
 interface RemoteMemoryRef {
   readonly remoteId: string
   /** agentmemory project the mirrored memory lives in (used by deleteScope). */
@@ -174,10 +208,14 @@ function saveRemoteRefs(
   if (statePath === undefined) return
   try {
     mkdirSync(dirname(statePath), { recursive: true })
+    const tempPath = `${statePath}.${process.pid}.tmp`
     writeFileSync(
-      statePath,
+      tempPath,
       `${JSON.stringify({ version: 2, records: Object.fromEntries(refs) }, null, 2)}\n`,
+      { mode: 0o600 },
     )
+    // Atomic replace: a crash mid-write must never truncate the mapping.
+    renameSync(tempPath, statePath)
   } catch {
     // Persisting the mapping is best-effort during the dry run.
   }
@@ -192,6 +230,19 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
   const counters = { upserts: 0, deletes: 0, searches: 0, errors: 0, skipped: 0 }
   const remoteRefs = loadRemoteRefs(options.statePath)
   let queue: Promise<void> = Promise.resolve()
+
+  /** Adopt mappings written by another process before a read-modify-write. */
+  function refreshRemoteRefs(): void {
+    if (options.statePath === undefined) return
+    if (!existsSync(options.statePath)) {
+      // A missing file means an operator asked for a rebuild.
+      remoteRefs.clear()
+      return
+    }
+    const disk = loadRemoteRefs(options.statePath)
+    remoteRefs.clear()
+    for (const [id, ref] of disk) remoteRefs.set(id, ref)
+  }
 
   const headers = (): Record<string, string> => ({
     "content-type": "application/json",
@@ -242,6 +293,7 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
   }
 
   async function deleteRemote(recordId: string, reason: string): Promise<boolean> {
+    refreshRemoteRefs()
     const ref = remoteRefs.get(recordId)
     if (ref === undefined) {
       counters.skipped += 1
@@ -260,6 +312,7 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
   }
 
   async function mirrorUpsert(record: MemoryRecord): Promise<void> {
+    refreshRemoteRefs()
     const now = clock()
     if (!isConfirmed(record) || record.sensitivity === "secret" || isExpired(record, now)) {
       counters.skipped += 1
@@ -345,6 +398,7 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
     deleteScope(scope) {
       if (mode === "off") return
       enqueue(async () => {
+        refreshRemoteRefs()
         const project = remoteProjectForScope(scope)
         const ids = [...remoteRefs.entries()]
           .filter(([, ref]) => ref.project === project)
@@ -372,8 +426,9 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
       enqueue(async () => {
         const started = Date.now()
         const project = remoteProjectForScope(query.scope)
+        const remoteQuery = toAgentMemoryQuery(text)
         const payload = await callTool("memory_recall", {
-          query: text,
+          query: remoteQuery,
           project,
           limit: query.limit ?? 10,
           targetLayer: "memory",
@@ -396,6 +451,7 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
           event: "agentmemory-shadow-recall",
           mode,
           text: query.text,
+          ...(remoteQuery === text ? {} : { remoteQuery }),
           project,
           local: localHits.length,
           remote: remoteTitles.length,
@@ -410,6 +466,7 @@ export function createAgentMemoryMirror(options: AgentMemoryMirrorOptions): Agen
     reconcile(records) {
       if (mode === "off") return Promise.resolve()
       enqueue(async () => {
+        refreshRemoteRefs()
         let mirrored = 0
         for (const record of records) {
           if (remoteRefs.has(record.id)) continue
@@ -459,6 +516,13 @@ export function createAgentMemoryMirrorFromEnv(
     env["AGENT_RAG_AGENTMEMORY_STATE"] ??
     join(env["AGENT_RAG_HOME"] ?? join(homedir(), ".agent-rag"), "agentmemory-mirror.json")
   const timeout = Number(env["AGENT_RAG_AGENTMEMORY_TIMEOUT_MS"] ?? "")
+  if (logPath !== undefined && logPath !== "") {
+    try {
+      mkdirSync(dirname(logPath), { recursive: true })
+    } catch {
+      // The append below stays best-effort.
+    }
+  }
   return createAgentMemoryMirror({
     url: url.replace(/\/+$/, ""),
     ...(env["AGENT_RAG_AGENTMEMORY_TOKEN"] === undefined
@@ -472,7 +536,7 @@ export function createAgentMemoryMirrorFromEnv(
       : {
           log: (event) => {
             try {
-              appendFileSync(logPath, `${JSON.stringify(event)}\n`)
+              appendFileSync(logPath, `${JSON.stringify(event)}\n`, { mode: 0o600 })
             } catch {
               // A full disk must not break the local memory path.
             }

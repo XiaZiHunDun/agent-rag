@@ -13,6 +13,7 @@ export { SqliteTextStore } from "./sqlite-text-store.ts"
 export {
   createAgentMemoryMirror,
   createAgentMemoryMirrorFromEnv,
+  toAgentMemoryQuery,
   withAgentMemoryMirror,
 } from "./agentmemory-mirror.ts"
 export type {
@@ -22,3 +23,9 @@ export type {
   AgentMemoryMirrorOptions,
   AgentMemoryMirrorStats,
 } from "./agentmemory-mirror.ts"
+export { buildShadowReport, buildShadowReportFromJsonl } from "./shadow-report.ts"
+export type {
+  ShadowLatencyStats,
+  ShadowReport,
+  ShadowScopeStats,
+} from "./shadow-report.ts"

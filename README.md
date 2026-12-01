@@ -18,7 +18,7 @@
 
 ```bash
 pnpm install
-pnpm test          # 289 个测试
+pnpm test          # 294 个测试
 pnpm typecheck
 ```
 
@@ -213,6 +213,40 @@ agent-rag import --in ~/agent-rag-backup.jsonl
 ├── memory.json     # 记忆记录
 └── projects.json   # 项目身份与别名
 ```
+
+## agentmemory dry-run（可选）
+
+本地 store 始终是正本。设置 `AGENT_RAG_AGENTMEMORY_URL` 后进入 shadow 模式：
+确认态、非 `secret`、未过期的记录会异步镜像到 agentmemory，召回时并行对比并写
+JSONL，不改变 `/v1/*` 响应。
+
+```bash
+AGENT_RAG_AGENTMEMORY_URL=http://127.0.0.1:3111/agentmemory \
+AGENT_RAG_AGENTMEMORY_TOKEN=$AGENTMEMORY_SECRET \
+AGENT_RAG_AGENTMEMORY_LOG=/var/log/agent-rag/agentmemory-shadow.jsonl \
+AGENT_RAG_AGENTMEMORY_STATE=/var/lib/agent-rag/agentmemory-mirror.json \
+node packages/server/src/cli.ts serve --owner user_me --port 8787
+```
+
+- 启动时 `reconcile` 只补齐远端未映射的记录；agentmemory 数据盘丢失时，删除
+  state 文件后重启即可从本地正本全量重建。
+- state 文件与日志以 `0600` 创建；多实例部署需保证只有一个 `serve` 写进程。
+- `AGENT_RAG_AGENTMEMORY_MODE=off` 可一键停止镜像，本地读写完全不受影响。
+- 中文查询在发送前会按 CJK 二元组展开（如 `日期按哪个时区算` →
+  `日期 期按 按哪 哪个 个时 时区 区算`），否则整句会被当成单个 token。
+
+评估工具：
+
+```bash
+pnpm analyze:shadow /var/log/agent-rag/agentmemory-shadow.jsonl
+AGENT_RAG_OWNER=user_me pnpm eval:agentmemory
+AGENT_RAG_OWNER=user_me pnpm verify:agentmemory-ttl -- --seconds 90
+```
+
+agentmemory 侧建议：中文语义用 `EMBEDDING_PROVIDER=gemini` + `GEMINI_API_KEY`
+（`local` 的 MiniLM 中文较弱）；开启向量后历史记录用
+`AGENTMEMORY_VECTOR_BACKFILL=all` 回填。TTL 清理周期由
+`AUTO_FORGET_INTERVAL_MS` 控制（默认 1 小时，最小 60000）。
 
 ## 多端共建数据
 
