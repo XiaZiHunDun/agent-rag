@@ -234,6 +234,8 @@ node packages/server/src/cli.ts serve --owner user_me --port 8787
 - `AGENT_RAG_AGENTMEMORY_MODE=off` 可一键停止镜像，本地读写完全不受影响。
 - 中文查询在发送前会按 CJK 二元组展开（如 `日期按哪个时区算` →
   `日期 期按 按哪 哪个 个时 时区 区算`），否则整句会被当成单个 token。
+- 启用 embedding 后把 `AGENT_RAG_AGENTMEMORY_TIMEOUT_MS` 提到 `10000`，
+  首次加载模型可能超过默认 2 秒。
 
 评估工具：
 
@@ -243,10 +245,16 @@ AGENT_RAG_OWNER=user_me pnpm eval:agentmemory
 AGENT_RAG_OWNER=user_me pnpm verify:agentmemory-ttl -- --seconds 90
 ```
 
-agentmemory 侧建议：中文语义用 `EMBEDDING_PROVIDER=gemini` + `GEMINI_API_KEY`
-（`local` 的 MiniLM 中文较弱）；开启向量后历史记录用
-`AGENTMEMORY_VECTOR_BACKFILL=all` 回填。TTL 清理周期由
-`AUTO_FORGET_INTERVAL_MS` 控制（默认 1 小时，最小 60000）。
+agentmemory 侧 embedding：
+- 本机 Ollama 的 `bge-m3`（1024 维）可直接用于中文，配置见
+  [deploy/agentmemory/agentmemory.env.example](deploy/agentmemory/agentmemory.env.example)：
+  `EMBEDDING_PROVIDER=openai`、`OPENAI_EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1`。
+- `EMBEDDING_PROVIDER=local` 固定使用 MiniLM，中文同义改写效果弱，仅作基线。
+- MiniMax `embo-01` 有 1536 维中文向量，但接口是 `texts/type/vectors` 且需要
+  `GroupId`，不是 OpenAI 格式，接入需要额外适配层；DeepSeek 官方无 embedding 模型。
+- 开启向量后历史记录用 `AGENTMEMORY_VECTOR_BACKFILL=all` 回填。TTL 清理周期由
+  `AUTO_FORGET_INTERVAL_MS` 控制（默认 1 小时，最小 60000）。
+- systemd / logrotate 示例见 [deploy/agentmemory](deploy/agentmemory)。
 
 ## 多端共建数据
 

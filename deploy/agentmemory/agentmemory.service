@@ -1,0 +1,28 @@
+[Unit]
+Description=agentmemory shared memory service
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dshwfxm
+Group=dshwfxm
+EnvironmentFile=/etc/dsh-wfxm/agentmemory.env
+WorkingDirectory=/var/lib/dsh-wfxm
+ExecStart=/usr/local/bin/agentmemory-service
+ExecStop=/usr/local/bin/npx -y @agentmemory/agentmemory@0.9.34 stop
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=240
+TimeoutStopSec=60
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/dsh-wfxm/agentmemory
+
+[Install]
+WantedBy=multi-user.target
