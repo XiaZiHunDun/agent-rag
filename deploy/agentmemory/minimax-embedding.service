@@ -1,0 +1,21 @@
+[Unit]
+Description=MiniMax OpenAI-compatible embedding proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dshwfxm
+Group=dshwfxm
+EnvironmentFile=/etc/dsh-wfxm/minimax-embedding.env
+ExecStart=/usr/bin/node /var/lib/dsh-wfxm/projects/agent-rag/deploy/agentmemory/minimax-embedding-proxy.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

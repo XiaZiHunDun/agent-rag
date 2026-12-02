@@ -1,7 +1,7 @@
 [Unit]
 Description=agentmemory shared memory service
-After=network-online.target ollama.service
-Wants=network-online.target ollama.service
+After=network-online.target minimax-embedding.service
+Wants=network-online.target minimax-embedding.service
 
 [Service]
 Type=simple

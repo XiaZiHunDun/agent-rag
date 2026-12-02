@@ -246,15 +246,16 @@ AGENT_RAG_OWNER=user_me pnpm verify:agentmemory-ttl -- --seconds 90
 ```
 
 agentmemory 侧 embedding：
-- 本机 Ollama 的 `bge-m3`（1024 维）可直接用于中文，配置见
-  [deploy/agentmemory/agentmemory.env.example](deploy/agentmemory/agentmemory.env.example)：
-  `EMBEDDING_PROVIDER=openai`、`OPENAI_EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1`。
-- `EMBEDDING_PROVIDER=local` 固定使用 MiniLM，中文同义改写效果弱，仅作基线。
-- MiniMax `embo-01` 有 1536 维中文向量，但接口是 `texts/type/vectors` 且需要
-  `GroupId`，不是 OpenAI 格式，接入需要额外适配层；DeepSeek 官方无 embedding 模型。
-- 开启向量后历史记录用 `AGENTMEMORY_VECTOR_BACKFILL=all` 回填。TTL 清理周期由
-  `AUTO_FORGET_INTERVAL_MS` 控制（默认 1 小时，最小 60000）。
-- systemd / logrotate 示例见 [deploy/agentmemory](deploy/agentmemory)。
+- 生产使用 MiniMax `embo-01`（1536 维），通过本地 OpenAI 兼容代理
+  [minimax-embedding-proxy.mjs](deploy/agentmemory/minimax-embedding-proxy.mjs) 接入；
+  key 只保存在 `/etc/dsh-wfxm/minimax.key`，代理监听 `127.0.0.1:3199`。
+- 代理把 agentmemory 的 `{model,input}` 转成 MiniMax 的 `{model,texts,type}`，
+  返回 `data[].embedding`；配置见 [deploy/agentmemory](deploy/agentmemory)。
+- 备选：本机 Ollama `bge-m3`（1024 维）可作为离线方案；
+  `EMBEDDING_PROVIDER=local` 固定 MiniLM，中文同义改写效果弱，仅作基线。
+- DeepSeek 官方无 embedding 模型。
+- 切换 embedding 维度后必须清空 agentmemory 数据并删除 mirror state，
+  重启后由 reconcile 全量重建。
 
 ## 多端共建数据
 
