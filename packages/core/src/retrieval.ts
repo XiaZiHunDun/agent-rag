@@ -1,4 +1,5 @@
 import type { MemoryKind, MemoryRecord } from "./memory-record.ts"
+import type { ForgottenFact } from "./forget.ts"
 import type { MemoryScopeRef } from "./scope.ts"
 import type {
   FeedbackQuery,
@@ -29,7 +30,22 @@ export interface MemoryQuery {
   readonly includeCandidates?: boolean
   /** Evaluation clock; defaults to now. */
   readonly now?: string
+  /**
+   * Maximum age in days based on `updatedAt` before a record is treated as
+   * expired. Defaults to 180. Reads filter expired records out without writing.
+   */
+  readonly ttlDays?: number
   readonly limit?: number
+}
+
+/** Options for explicitly persisting TTL-expired facts as superseded. */
+export interface MarkExpiredOptions {
+  /** Evaluation clock; defaults to now. */
+  readonly now?: string | number | Date
+  /** Maximum age in days; defaults to the store's configured TTL (180). */
+  readonly ttlDays?: number
+  /** Restrict the operation to one scope; defaults to every scope. */
+  readonly scope?: MemoryScopeRef
 }
 
 export interface MemoryHit {
@@ -68,6 +84,18 @@ export interface TextMemoryStore {
   /** Returns the number of deleted records. */
   deleteScope(scope: MemoryScopeRef): Promise<number>
   search(query: MemoryQuery): Promise<readonly MemoryHit[]>
+  /**
+   * Explicitly persist TTL-expired records with `status="superseded"`.
+   *
+   * Reads apply the same TTL filter without writing. Calling this method is
+   * the only way expired facts are marked in the backing store. Returns the
+   * facts that were newly marked.
+   */
+  markExpired(options?: MarkExpiredOptions): Promise<readonly ForgottenFact[]>
+  markExpired(
+    now?: string | number | Date,
+    ttlDays?: number,
+  ): Promise<readonly ForgottenFact[]>
   /**
    * Return every stored record regardless of scope, sensitivity or expiry.
    *

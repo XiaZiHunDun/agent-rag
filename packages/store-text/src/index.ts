@@ -1,6 +1,8 @@
 export { TextIndex, tokenize } from "./text-index.ts"
 export type { TextSearchHit } from "./text-index.ts"
 export { InMemoryTextStore } from "./in-memory-text-store.ts"
+export type { InMemoryTextStoreOptions } from "./in-memory-text-store.ts"
+export { DEFAULT_TTL_DAYS } from "./expiry.ts"
 export { JsonTextStore } from "./json-text-store.ts"
 export type {
   JsonTextStoreLockOptions,
@@ -8,8 +10,12 @@ export type {
 } from "./json-text-store.ts"
 export { JsonProjectRegistry } from "./json-project-registry.ts"
 export { PostgresTextStore } from "./postgres-text-store.ts"
-export type { SqlClient } from "./postgres-text-store.ts"
+export type {
+  PostgresTextStoreOptions,
+  SqlClient,
+} from "./postgres-text-store.ts"
 export { SqliteTextStore } from "./sqlite-text-store.ts"
+export type { SqliteTextStoreOptions } from "./sqlite-text-store.ts"
 export {
   createAgentMemoryMirror,
   createAgentMemoryMirrorFromEnv,

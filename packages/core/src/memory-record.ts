@@ -41,7 +41,7 @@ export type MemorySensitivity = "normal" | "private" | "secret"
  * of recall/injection by default. `confirmed` — safe to inject. Records written
  * before this field existed have no `status` and are treated as confirmed.
  */
-export type MemoryReviewStatus = "candidate" | "confirmed"
+export type MemoryReviewStatus = "candidate" | "confirmed" | "superseded"
 
 export type MemorySourceKind =
   | "butler_session"
@@ -229,8 +229,8 @@ export function validateMemoryRecord(value: unknown): readonly string[] {
   }
 
   const status = value["status"]
-  if (status !== undefined && status !== "candidate" && status !== "confirmed") {
-    issues.push("status must be candidate or confirmed")
+  if (status !== undefined && status !== "candidate" && status !== "confirmed" && status !== "superseded") {
+    issues.push("status must be candidate or confirmed or superseded")
   }
 
   if (value["facts"] !== undefined) {

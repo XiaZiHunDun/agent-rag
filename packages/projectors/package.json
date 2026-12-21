@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./butler-session": "./src/butler-session.ts",
-    "./task-result": "./src/task-result.ts"
+    "./task-result": "./src/task-result.ts",
+    "./fact-compaction": "./src/fact-compaction.ts"
   },
   "dependencies": {
     "@agent-rag/core": "workspace:*"

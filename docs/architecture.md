@@ -215,7 +215,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 - **后续**：SQLite 迁移与备份演练、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 - **`projects.json` 暂不并入 SQLite**（2026-11-30 评估）：它只有项目身份/别名，数据量小、与记忆 scope 解耦，且 SQLite 与 JSON 两种 store 共用同一份注册表；并入 SQLite 需要新增表与双向迁移，却没有召回或维护收益。需要时再单独做迁移工具，不影响当前契约。
 
-`TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/listAll/stats/addFeedback/listFeedback/feedbackStats）
+`TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/markExpired/listAll/stats/addFeedback/listFeedback/feedbackStats）
 是存储可替换的边界。`listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
 反馈相关方法的三类实现：JSON 快照从 `version: 1` 升到 `version: 2`（新增 `feedback: []`，
 仍可读 v1 文件；有反馈写入时才改写为 v2）、SQLite 新建 `memory_feedback` 表
@@ -274,14 +274,19 @@ checkpoint 不前进，同一批事件可重放；稳定 `stableMemoryId` 保证
 默认的 `AgentRagService` 使用进程内 checkpoint，重启后事件可重放，仍靠稳定 id 保持幂等。
 
 **检索**：`recall` / `inject` 只走 `search(scope)`，不会读全库。默认过滤
-`sensitivity = secret` 和已过期记录（`validTo <= now`）。`recall` 可通过
-`includeSensitive` / `includeExpired` 显式放开；`inject` 只能通过 `includeSensitive`
+`sensitivity = secret`、`validTo <= now` 和 TTL 过期记录（按 `updatedAt` 计算，
+`ttlDays` 默认 180，可通过 query 或 store 配置传入）。读取路径调用 core 的
+`forgetExpired` 过滤，但不改写存储。`recall` 可通过 `includeSensitive` /
+`includeExpired` 显式放开敏感级与 `validTo`；`inject` 只能通过 `includeSensitive`
 放开敏感级，过期记录始终不注入。`listAll()` 绕过作用域与过滤，只用于统计、维护和
-导出，不能用于召回。
+导出，不能用于召回。需要把 TTL 命中的记录真正标记为 `status="superseded"` 时，
+显式调用 store 的 `markExpired({ now?, ttlDays?, scope? })`；该方法返回本次标记的
+`ForgottenFact[]` 并持久化状态，普通读取不会触发写库。
 
-**过期清理**：过期首先是**读时语义**：`validTo` 到点后记录不再被召回，但仍占用存储、
+**过期清理**：过期首先是**读时语义**：`validTo` 到点或超过 `ttlDays` 后记录不再被召回，但仍占用存储、
 仍出现在 `stats` 与导出结果中。`purge --expired` 通过 `listAll()` 跨 scope 找出
 `validTo <= now` 的记录，按 `id` 逐条删除；没有 `validTo` 或尚未到期的记录保留。
+TTL 命中的记录可用 `markExpired` 显式落库为 `superseded`，不会删除记录。
 默认只预览，必须带 `--yes` 才删除；`--dry-run` 即使同时带 `--yes` 也永不写入。
 注意这是物理删除，不保留墓碑，无法通过检索恢复（只能靠清理前的导出）。
 

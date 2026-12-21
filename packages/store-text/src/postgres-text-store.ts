@@ -12,6 +12,8 @@ import {
 import type {
   FeedbackQuery,
   FeedbackStatsQuery,
+  ForgottenFact,
+  MarkExpiredOptions,
   MemoryFacts,
   MemoryFeedback,
   MemoryFeedbackStats,
@@ -23,7 +25,18 @@ import type {
   MemoryStoreStats,
   TextMemoryStore,
 } from "@agent-rag/core"
+import { prepareRecordForUpsert } from "./fact-upsert.ts"
+import {
+  consolidateRecordsSafely,
+  logFactConsolidationError,
+} from "./fact-consolidation.ts"
 import { factValuesText, tokenize } from "./text-index.ts"
+import {
+  expiredChanges,
+  filterExpiredHits,
+  resolveMarkExpiredInput,
+  resolveTtlDays,
+} from "./expiry.ts"
 
 /** Minimal SQL client contract; pg.Pool and PGlite both satisfy it. */
 export interface SqlClient {
@@ -127,7 +140,11 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     source: row.source as MemorySource,
     confidence: row.confidence,
     sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
-    ...(row.status === "candidate" ? { status: "candidate" as const } : {}),
+    ...(row.status === "candidate"
+      ? { status: "candidate" as const }
+      : row.status === "superseded"
+        ? { status: "superseded" as const }
+        : {}),
     ...(iso(row.valid_from) === undefined ? {} : { validFrom: iso(row.valid_from) }),
     ...(iso(row.valid_to) === undefined ? {} : { validTo: iso(row.valid_to) }),
     createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
@@ -154,15 +171,25 @@ function queryTokens(text: string): string {
  * so Chinese bigrams and Latin words both work with the `simple` configuration.
  * The SQL client is injected, so WFXM can reuse its pool and tests can use PGlite.
  */
+export interface PostgresTextStoreOptions {
+  /** Default TTL in days for searches; defaults to 180. */
+  readonly ttlDays?: number
+}
+
 export class PostgresTextStore implements TextMemoryStore {
   private readonly client: SqlClient
+  private readonly ttlDays: number
 
-  private constructor(client: SqlClient) {
+  private constructor(client: SqlClient, ttlDays: number) {
     this.client = client
+    this.ttlDays = ttlDays
   }
 
-  static async open(client: SqlClient): Promise<PostgresTextStore> {
-    const store = new PostgresTextStore(client)
+  static async open(
+    client: SqlClient,
+    options: PostgresTextStoreOptions = {},
+  ): Promise<PostgresTextStore> {
+    const store = new PostgresTextStore(client, resolveTtlDays(options.ttlDays))
     await store.init()
     return store
   }
@@ -170,6 +197,33 @@ export class PostgresTextStore implements TextMemoryStore {
   async upsert(record: MemoryRecord): Promise<void> {
     const issues = validateMemoryRecord(record)
     if (issues.length > 0) throw new MemoryValidationError(issues)
+    const existing = await this.client.query<MemoryRow>(
+      `SELECT * FROM ${TABLE}
+       WHERE status <> 'superseded'
+         AND (id=$1 OR (scope=$2 AND owner_id=$3 AND project_id=$4))`,
+      [record.id, record.scope, record.ownerId, record.projectId ?? ""],
+    )
+    const prepared = prepareRecordForUpsert(record, existing.rows.map(rowToRecord))
+    if (prepared === null) return
+    await this.writeRecord(prepared)
+    await this.consolidate(prepared)
+  }
+
+  private async consolidate(record: MemoryRecord): Promise<void> {
+    try {
+      const result = await this.client.query<MemoryRow>(
+        `SELECT * FROM ${TABLE}
+         WHERE scope=$1 AND owner_id=$2 AND project_id=$3`,
+        [record.scope, record.ownerId, record.projectId ?? ""],
+      )
+      const changes = consolidateRecordsSafely(result.rows.map(rowToRecord))
+      for (const changed of changes) await this.writeRecord(changed)
+    } catch (error) {
+      logFactConsolidationError(error)
+    }
+  }
+
+  private async writeRecord(record: MemoryRecord): Promise<void> {
     const search = searchTextOf(record)
     await this.client.query(
       `INSERT INTO ${TABLE} (
@@ -271,9 +325,15 @@ export class PostgresTextStore implements TextMemoryStore {
     if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
     const now = query.now ?? new Date().toISOString()
     const limit = resolveLimit(query.limit)
+    const ttlDays = resolveTtlDays(query.ttlDays ?? this.ttlDays)
     const tokens = queryTokens(query.text)
 
-    const where: string[] = ["scope=$1", "owner_id=$2", "project_id=$3"]
+    const where: string[] = [
+      "scope=$1",
+      "owner_id=$2",
+      "project_id=$3",
+      "status <> 'superseded'",
+    ]
     const params: unknown[] = [query.scope.scope, query.scope.ownerId, query.scope.projectId ?? ""]
     let rank = "0::float8"
 
@@ -306,19 +366,15 @@ export class PostgresTextStore implements TextMemoryStore {
       params.push([...query.tags])
       where.push(`tags ?| $${params.length}::text[]`)
     }
-    params.push(limit)
-    const limitIndex = params.length
-
     const result = await this.client.query<MemoryRow & { rank: number }>(
       `SELECT *, ${rank} AS rank FROM ${TABLE}
        WHERE ${where.join(" AND ")}
-       ORDER BY rank DESC, updated_at DESC
-       LIMIT $${limitIndex}`,
+       ORDER BY rank DESC, updated_at DESC`,
       params,
     )
 
     const tags = new Set(query.tags ?? [])
-    return result.rows
+    const hits = result.rows
       .map((row) => {
         const record = rowToRecord(row)
         return { record, score: Number(row.rank ?? 0), matchedTerms: [] as string[] }
@@ -331,7 +387,28 @@ export class PostgresTextStore implements TextMemoryStore {
         }
         return true
       })
-      .slice(0, limit)
+    return filterExpiredHits(hits, now, ttlDays).slice(0, limit)
+  }
+
+  async markExpired(
+    input?: MarkExpiredOptions | string | number | Date,
+    ttlDaysArg?: number,
+  ): Promise<readonly ForgottenFact[]> {
+    const { now, ttlDays, scope } = resolveMarkExpiredInput(input, ttlDaysArg, this.ttlDays)
+    if (scope !== undefined) {
+      const issues = validateScopeRef(scope)
+      if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    }
+    const result =
+      scope === undefined
+        ? await this.client.query<MemoryRow>(`SELECT * FROM ${TABLE}`)
+        : await this.client.query<MemoryRow>(
+            `SELECT * FROM ${TABLE} WHERE scope=$1 AND owner_id=$2 AND project_id=$3`,
+            [scope.scope, scope.ownerId, scope.projectId ?? ""],
+          )
+    const { changed, forgotten } = expiredChanges(result.rows.map(rowToRecord), now, ttlDays)
+    for (const record of changed) await this.writeRecord(record)
+    return forgotten
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {

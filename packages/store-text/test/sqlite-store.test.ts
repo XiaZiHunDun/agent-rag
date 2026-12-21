@@ -157,10 +157,15 @@ test("empty query returns recent records in scope", async () => {
   const store = await SqliteTextStore.open(file)
   try {
     await store.upsertMany([
-      record(p1, { title: "旧记录", text: "x", updatedAt: "2026-01-01T00:00:00Z" }),
+      record(p1, { title: "旧记录", text: "x", updatedAt: "2026-10-01T00:00:00Z" }),
       record(p1, { title: "新记录", text: "y", updatedAt: "2026-11-01T00:00:00Z" }),
     ])
-    const hits = await store.search({ scope: p1, text: "", limit: 10 })
+    const hits = await store.search({
+      scope: p1,
+      text: "",
+      now: "2026-11-15T00:00:00Z",
+      limit: 10,
+    })
     assert.deepEqual(hits.map((hit) => hit.record.title), ["新记录", "旧记录"])
   } finally {
     store.close()
@@ -235,11 +240,17 @@ test("tags filter runs before limit and multi-term queries use OR", async () => 
           title: `公共记录 ${index}`,
           text: "common text for every row",
           tags: index === 0 ? ["target"] : ["other"],
-          updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T00:00:00Z`,
+          updatedAt: `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00Z`,
         }),
       ),
     )
-    const tagged = await store.search({ scope: p1, text: "common", tags: ["target"], limit: 2 })
+    const tagged = await store.search({
+      scope: p1,
+      text: "common",
+      tags: ["target"],
+      now: "2026-11-15T00:00:00Z",
+      limit: 2,
+    })
     assert.deepEqual(tagged.map((hit) => hit.record.title), ["公共记录 0"])
 
     await store.upsertMany([

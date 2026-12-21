@@ -15,6 +15,8 @@ import {
 import type {
   FeedbackQuery,
   FeedbackStatsQuery,
+  ForgottenFact,
+  MarkExpiredOptions,
   MemoryFeedback,
   MemoryFeedbackStats,
   MemoryHit,
@@ -24,7 +26,23 @@ import type {
   MemoryStoreStats,
   TextMemoryStore,
 } from "@agent-rag/core"
+import { prepareRecordForUpsert } from "./fact-upsert.ts"
+import {
+  consolidateRecordsSafely,
+  logFactConsolidationError,
+} from "./fact-consolidation.ts"
 import { TextIndex, factValuesText } from "./text-index.ts"
+import {
+  expiredChanges,
+  filterExpiredHits,
+  resolveMarkExpiredInput,
+  resolveTtlDays,
+} from "./expiry.ts"
+
+export interface InMemoryTextStoreOptions {
+  /** Default TTL in days for searches; defaults to 180. */
+  readonly ttlDays?: number
+}
 
 /**
  * In-memory text store: canonical text + structured facts, BM25 retrieval,
@@ -35,6 +53,11 @@ export class InMemoryTextStore implements TextMemoryStore {
   private readonly records = new Map<string, MemoryRecord>()
   private readonly index = new TextIndex()
   private readonly feedback = new Map<string, MemoryFeedback>()
+  private readonly ttlDays: number
+
+  constructor(options: InMemoryTextStoreOptions = {}) {
+    this.ttlDays = resolveTtlDays(options.ttlDays)
+  }
 
   async upsert(record: MemoryRecord): Promise<void> {
     this.upsertSync(record)
@@ -140,20 +163,23 @@ export class InMemoryTextStore implements TextMemoryStore {
     const kinds = new Set(query.kinds ?? [])
     const tags = new Set(query.tags ?? [])
     const minConfidence = query.minConfidence ?? 0
+    const ttlDays = resolveTtlDays(query.ttlDays ?? this.ttlDays)
 
-    return candidates
-      .filter(({ record }) => {
-        if (!recordMatchesScope(record, query.scope)) return false
-        if (!query.includeSensitive && record.sensitivity === "secret") return false
-        if (!query.includeExpired && isExpired(record, now)) return false
-        if (record.confidence < minConfidence) return false
-        if (kinds.size > 0 && !kinds.has(record.kind)) return false
-        if (tags.size > 0) {
-          const recordTags = record.tags ?? []
-          if (!recordTags.some((tag) => tags.has(tag))) return false
-        }
-        return true
-      })
+    const matched = candidates.filter(({ record }) => {
+      if (!recordMatchesScope(record, query.scope)) return false
+      if (record.status === "superseded") return false
+      if (!query.includeSensitive && record.sensitivity === "secret") return false
+      if (!query.includeExpired && isExpired(record, now)) return false
+      if (record.confidence < minConfidence) return false
+      if (kinds.size > 0 && !kinds.has(record.kind)) return false
+      if (tags.size > 0) {
+        const recordTags = record.tags ?? []
+        if (!recordTags.some((tag) => tags.has(tag))) return false
+      }
+      return true
+    })
+
+    return filterExpiredHits(matched, now, ttlDays)
       .sort(
         (a, b) =>
           b.score - a.score ||
@@ -161,6 +187,24 @@ export class InMemoryTextStore implements TextMemoryStore {
           a.record.id.localeCompare(b.record.id),
       )
       .slice(0, limit)
+  }
+
+  async markExpired(
+    input?: MarkExpiredOptions | string | number | Date,
+    ttlDaysArg?: number,
+  ): Promise<readonly ForgottenFact[]> {
+    const { now, ttlDays, scope } = resolveMarkExpiredInput(input, ttlDaysArg, this.ttlDays)
+    if (scope !== undefined) {
+      const issues = validateScopeRef(scope)
+      if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    }
+    const records =
+      scope === undefined
+        ? [...this.records.values()]
+        : [...this.records.values()].filter((record) => recordMatchesScope(record, scope))
+    const { changed, forgotten } = expiredChanges(records, now, ttlDays)
+    for (const record of changed) this.storeSync(record)
+    return forgotten
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {
@@ -190,9 +234,38 @@ export class InMemoryTextStore implements TextMemoryStore {
     return [...this.records.values()].sort((a, b) => a.id.localeCompare(b.id))
   }
 
+  /**
+   * Restore persisted records without write-time normalization or dedupe.
+   * Loading an existing snapshot must preserve its stored content verbatim.
+   */
+  loadRecords(records: readonly MemoryRecord[]): void {
+    for (const record of records) {
+      const issues = validateMemoryRecord(record)
+      if (issues.length > 0) throw new MemoryValidationError(issues)
+    }
+    for (const record of records) this.storeSync(record)
+  }
+
   private upsertSync(record: MemoryRecord): void {
     const issues = validateMemoryRecord(record)
     if (issues.length > 0) throw new MemoryValidationError(issues)
+    const prepared = prepareRecordForUpsert(record, [...this.records.values()])
+    if (prepared === null) return
+    this.storeSync(prepared)
+    this.consolidateSync()
+  }
+
+  private consolidateSync(): void {
+    const changes = consolidateRecordsSafely([...this.records.values()])
+    if (changes.length === 0) return
+    try {
+      for (const changed of changes) this.storeSync(changed)
+    } catch (error) {
+      logFactConsolidationError(error)
+    }
+  }
+
+  private storeSync(record: MemoryRecord): void {
     this.index.remove(record.id)
     this.records.set(record.id, record)
     this.index.add(record.id, {

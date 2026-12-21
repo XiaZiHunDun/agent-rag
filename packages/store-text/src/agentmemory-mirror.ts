@@ -19,6 +19,8 @@ import {
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import type {
+  ForgottenFact,
+  MarkExpiredOptions,
   MemoryHit,
   MemoryQuery,
   MemoryRecord,
@@ -577,6 +579,15 @@ export function withAgentMemoryMirror(
       const hits = await store.search(query)
       mirror.search(query, hits)
       return hits
+    },
+    markExpired(
+      input?: MarkExpiredOptions | string | number | Date,
+      ttlDays?: number,
+    ): Promise<readonly ForgottenFact[]> {
+      if (input !== undefined && typeof input === "object" && !(input instanceof Date)) {
+        return store.markExpired(input)
+      }
+      return store.markExpired(input, ttlDays)
     },
     listAll: () => store.listAll(),
     stats: () => store.stats(),

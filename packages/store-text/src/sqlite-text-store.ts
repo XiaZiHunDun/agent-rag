@@ -7,8 +7,11 @@ import {
   resolveLimit,
   scopeKey,
   validateMemoryFeedback,
+  validateScopeRef,
   type FeedbackQuery,
   type FeedbackStatsQuery,
+  type ForgottenFact,
+  type MarkExpiredOptions,
   type MemoryFeedback,
   type MemoryFeedbackStats,
   type MemoryHit,
@@ -18,7 +21,18 @@ import {
   type MemoryStoreStats,
   type TextMemoryStore,
 } from "@agent-rag/core"
+import { prepareRecordForUpsert } from "./fact-upsert.ts"
+import {
+  consolidateRecordsSafely,
+  logFactConsolidationError,
+} from "./fact-consolidation.ts"
 import { factValuesText, tokenize } from "./text-index.ts"
+import {
+  expiredChanges,
+  filterExpiredHits,
+  resolveMarkExpiredInput,
+  resolveTtlDays,
+} from "./expiry.ts"
 
 interface MemoryRow {
   readonly id: string
@@ -121,7 +135,11 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     source: JSON.parse(row.source_json),
     confidence: Number(row.confidence),
     sensitivity: row.sensitivity as MemoryRecord["sensitivity"],
-    ...(row.status === "candidate" ? { status: "candidate" as const } : {}),
+    ...(row.status === "candidate"
+      ? { status: "candidate" as const }
+      : row.status === "superseded"
+        ? { status: "superseded" as const }
+        : {}),
     ...(row.valid_from === null ? {} : { validFrom: row.valid_from }),
     ...(row.valid_to === null ? {} : { validTo: row.valid_to }),
     createdAt: row.created_at,
@@ -143,15 +161,25 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
  * corpus; see docs/architecture.md §11). Requires Node's experimental
  * `node:sqlite` module.
  */
+export interface SqliteTextStoreOptions {
+  /** Default TTL in days for searches; defaults to 180. */
+  readonly ttlDays?: number
+}
+
 export class SqliteTextStore implements TextMemoryStore {
   private readonly db: DatabaseSync
+  private readonly ttlDays: number
   private readonly statements = new Map<string, StatementSync>()
 
-  private constructor(db: DatabaseSync) {
+  private constructor(db: DatabaseSync, ttlDays: number) {
     this.db = db
+    this.ttlDays = ttlDays
   }
 
-  static async open(filePath: string): Promise<SqliteTextStore> {
+  static async open(
+    filePath: string,
+    options: SqliteTextStoreOptions = {},
+  ): Promise<SqliteTextStore> {
     await mkdir(dirname(filePath), { recursive: true })
     // Loaded lazily: importing node:sqlite prints an experimental warning, and
     // the default JSON store must not pay that cost on every CLI invocation.
@@ -161,7 +189,7 @@ export class SqliteTextStore implements TextMemoryStore {
     db.exec("PRAGMA synchronous = NORMAL")
     db.exec("PRAGMA temp_store = MEMORY")
     db.exec("PRAGMA busy_timeout = 5000")
-    const store = new SqliteTextStore(db)
+    const store = new SqliteTextStore(db, resolveTtlDays(options.ttlDays))
     store.migrate()
     return store
   }
@@ -262,6 +290,50 @@ export class SqliteTextStore implements TextMemoryStore {
   }
 
   private upsertSync(record: MemoryRecord): void {
+    const existingRows = this.db
+      .prepare(
+        `SELECT * FROM memory_records
+         WHERE status <> 'superseded'
+           AND (id = ? OR (scope = ? AND owner_id = ? AND project_id = ?))`,
+      )
+      .all(
+        record.id,
+        record.scope,
+        record.ownerId,
+        record.projectId ?? "",
+      ) as unknown as readonly MemoryRow[]
+    const prepared = prepareRecordForUpsert(
+      record,
+      existingRows.map((row) => rowToRecord(row)),
+    )
+    if (prepared === null) return
+    this.writeRecord(prepared)
+    this.consolidateSync(prepared)
+  }
+
+  private consolidateSync(record: MemoryRecord): void {
+    let changes: readonly MemoryRecord[]
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM memory_records
+           WHERE scope = ? AND owner_id = ? AND project_id = ?`,
+        )
+        .all(record.scope, record.ownerId, record.projectId ?? "") as unknown as readonly MemoryRow[]
+      changes = consolidateRecordsSafely(rows.map((row) => rowToRecord(row)))
+    } catch (error) {
+      logFactConsolidationError(error)
+      return
+    }
+    if (changes.length === 0) return
+    try {
+      for (const changed of changes) this.writeRecord(changed)
+    } catch (error) {
+      logFactConsolidationError(error)
+    }
+  }
+
+  private writeRecord(record: MemoryRecord): void {
     const tags = record.tags ?? []
     const facts = record.facts === undefined ? null : JSON.stringify(record.facts)
     const supersedes =
@@ -397,10 +469,12 @@ export class SqliteTextStore implements TextMemoryStore {
   async search(query: MemoryQuery): Promise<readonly MemoryHit[]> {
     const limit = resolveLimit(query.limit)
     const now = query.now ?? new Date().toISOString()
+    const ttlDays = resolveTtlDays(query.ttlDays ?? this.ttlDays)
     const where: string[] = [
       "memory_records.scope = ?",
       "memory_records.owner_id = ?",
       "memory_records.project_id = ?",
+      "memory_records.status <> 'superseded'",
     ]
     const params: (string | number)[] = [
       query.scope.scope,
@@ -443,19 +517,16 @@ export class SqliteTextStore implements TextMemoryStore {
              FROM memory_records
              JOIN memory_fts ON memory_fts.record_id = memory_records.id
              WHERE ${where.join(" AND ")}
-             ORDER BY rank ASC, memory_records.updated_at_ms DESC, memory_records.id ASC
-             LIMIT ?`
+             ORDER BY rank ASC, memory_records.updated_at_ms DESC, memory_records.id ASC`
     } else {
       sql = `SELECT memory_records.*
              FROM memory_records
              WHERE ${where.join(" AND ")}
-             ORDER BY memory_records.updated_at_ms DESC, memory_records.id ASC
-             LIMIT ?`
+             ORDER BY memory_records.updated_at_ms DESC, memory_records.id ASC`
     }
-    params.push(limit)
 
     const rows = this.statement(sql).all(...params) as unknown as readonly MemoryRow[]
-    return rows.map((row) => {
+    const hits = rows.map((row) => {
       const record = rowToRecord(row)
       return {
         record,
@@ -463,6 +534,32 @@ export class SqliteTextStore implements TextMemoryStore {
         matchedTerms: matchedTermsFor(record, terms),
       }
     })
+    return filterExpiredHits(hits, now, ttlDays).slice(0, limit)
+  }
+
+  async markExpired(
+    input?: MarkExpiredOptions | string | number | Date,
+    ttlDaysArg?: number,
+  ): Promise<readonly ForgottenFact[]> {
+    const { now, ttlDays, scope } = resolveMarkExpiredInput(input, ttlDaysArg, this.ttlDays)
+    if (scope !== undefined) {
+      const issues = validateScopeRef(scope)
+      if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    }
+    const rows = (
+      scope === undefined
+        ? this.statement("SELECT * FROM memory_records").all()
+        : this.statement(
+            "SELECT * FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?",
+          ).all(scope.scope, scope.ownerId, scope.projectId ?? "")
+    ) as unknown as readonly MemoryRow[]
+    const { changed, forgotten } = expiredChanges(rows.map(rowToRecord), now, ttlDays)
+    if (changed.length > 0) {
+      this.transaction(() => {
+        for (const record of changed) this.writeRecord(record)
+      })
+    }
+    return forgotten
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {

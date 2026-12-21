@@ -8,6 +8,8 @@
     "./memory-record": "./src/memory-record.ts",
     "./scope": "./src/scope.ts",
     "./projector": "./src/projector.ts",
-    "./retrieval": "./src/retrieval.ts"
+    "./retrieval": "./src/retrieval.ts",
+    "./compact": "./src/compact.ts",
+    "./history": "./src/history.ts"
   }
 }

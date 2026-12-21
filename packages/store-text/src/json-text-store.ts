@@ -10,6 +10,8 @@ import {
 import type {
   FeedbackQuery,
   FeedbackStatsQuery,
+  ForgottenFact,
+  MarkExpiredOptions,
   MemoryFeedback,
   MemoryFeedbackStats,
   MemoryHit,
@@ -26,6 +28,7 @@ import {
   type FileLockOptions,
 } from "./file-lock.ts"
 import { InMemoryTextStore } from "./in-memory-text-store.ts"
+import { resolveTtlDays } from "./expiry.ts"
 
 interface SnapshotFile {
   /** 1 = records only (pre-feedback); 2 = records + feedback. */
@@ -44,6 +47,8 @@ export type JsonTextStoreLockOptions = FileLockOptions
 
 export interface JsonTextStoreOptions {
   readonly lock?: JsonTextStoreLockOptions
+  /** Default TTL in days for searches; defaults to 180. */
+  readonly ttlDays?: number
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -101,6 +106,7 @@ export class JsonTextStore implements TextMemoryStore {
   private readonly filePath: string
   private readonly lockPath: string
   private readonly lock: Required<JsonTextStoreLockOptions>
+  private readonly ttlDays: number
   private inner: InMemoryTextStore
   private signature: string | null = null
 
@@ -112,13 +118,14 @@ export class JsonTextStore implements TextMemoryStore {
     this.filePath = filePath
     this.lockPath = `${filePath}.lock`
     this.lock = resolveFileLockOptions(options.lock)
+    this.ttlDays = resolveTtlDays(options.ttlDays)
     this.inner = inner
   }
 
   static async open(filePath: string, options: JsonTextStoreOptions = {}): Promise<JsonTextStore> {
     const snapshot = await readSnapshotFile(filePath)
-    const inner = new InMemoryTextStore()
-    await inner.upsertMany(snapshot.records)
+    const inner = new InMemoryTextStore({ ttlDays: resolveTtlDays(options.ttlDays) })
+    inner.loadRecords(snapshot.records)
     await inner.loadFeedback(snapshot.feedback)
     const store = new JsonTextStore(filePath, inner, options)
     store.signature = await fileSignature(filePath)
@@ -170,6 +177,18 @@ export class JsonTextStore implements TextMemoryStore {
     return this.inner.search(query)
   }
 
+  async markExpired(
+    input?: MarkExpiredOptions | string | number | Date,
+    ttlDaysArg?: number,
+  ): Promise<readonly ForgottenFact[]> {
+    return this.withLock(async () => {
+      await this.reloadFromDisk()
+      const forgotten = await this.inner.markExpired(input, ttlDaysArg)
+      if (forgotten.length > 0) await this.commit()
+      return forgotten
+    })
+  }
+
   async listAll(): Promise<readonly MemoryRecord[]> {
     await this.ensureFresh()
     return this.inner.snapshot()
@@ -209,8 +228,8 @@ export class JsonTextStore implements TextMemoryStore {
 
   private async reloadFromDisk(): Promise<void> {
     const snapshot = await readSnapshotFile(this.filePath)
-    const inner = new InMemoryTextStore()
-    await inner.upsertMany(snapshot.records)
+    const inner = new InMemoryTextStore({ ttlDays: this.ttlDays })
+    inner.loadRecords(snapshot.records)
     await inner.loadFeedback(snapshot.feedback)
     this.inner = inner
     this.signature = await fileSignature(this.filePath)

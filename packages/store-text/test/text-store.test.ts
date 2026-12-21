@@ -130,10 +130,15 @@ test("applies kind, tag, confidence, expiry and sensitivity filters", async () =
 test("empty query returns recent records in scope", async () => {
   const store = new InMemoryTextStore()
   await store.upsertMany([
-    record(p1, { title: "旧记录", text: "x", updatedAt: "2026-01-01T00:00:00Z" }),
+    record(p1, { title: "旧记录", text: "x", updatedAt: "2026-10-01T00:00:00Z" }),
     record(p1, { title: "新记录", text: "y", updatedAt: "2026-11-01T00:00:00Z" }),
   ])
-  const hits = await store.search({ scope: p1, text: "", limit: 10 })
+  const hits = await store.search({
+    scope: p1,
+    text: "",
+    now: "2026-11-15T00:00:00Z",
+    limit: 10,
+  })
   assert.deepEqual(hits.map((hit) => hit.record.title), ["新记录", "旧记录"])
 })
 
