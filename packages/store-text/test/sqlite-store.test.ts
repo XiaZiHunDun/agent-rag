@@ -295,3 +295,42 @@ test("persists candidate status while ordinary records stay confirmed", async ()
     store.close()
   }
 })
+
+test("touchAccess increments facts.accessCount without changing updatedAt", async () => {
+  const store = await SqliteTextStore.open(file)
+  try {
+    await store.upsert(
+      record(p1, {
+        id: "hit",
+        title: "命中",
+        text: "被访问的记录",
+        facts: { kept: "yes" },
+        updatedAt: "2026-11-01T00:00:00Z",
+      }),
+    )
+
+    await store.touchAccess(["hit", "missing"])
+    const first = await store.get("hit")
+    assert.equal(first?.facts?.accessCount, 1)
+    assert.equal(first?.facts?.["kept"], "yes")
+    assert.equal(first?.updatedAt, "2026-11-01T00:00:00Z")
+
+    await store.touchAccess(["hit"])
+    const second = await store.get("hit")
+    assert.equal(second?.facts?.accessCount, 2)
+    assert.equal(second?.updatedAt, "2026-11-01T00:00:00Z")
+
+    await store.touchAccess(["missing"])
+  } finally {
+    store.close()
+  }
+
+  const reopened = await SqliteTextStore.open(file)
+  try {
+    const persisted = await reopened.get("hit")
+    assert.equal(persisted?.facts?.accessCount, 2)
+    assert.equal(persisted?.updatedAt, "2026-11-01T00:00:00Z")
+  } finally {
+    reopened.close()
+  }
+})

@@ -15,7 +15,6 @@ export interface SalienceRecord {
   readonly confidence: number
   readonly updatedAt: SalienceTime
   readonly accessCount?: number
-  readonly [key: string]: unknown
 }
 
 export interface SalienceOptions {
@@ -111,4 +110,54 @@ export function rankBySalience<T extends SalienceRecord>(
     }))
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .map(({ record, score }) => ({ record, score }))
+}
+
+export interface SalienceHitRecord extends SalienceRecord {
+  readonly updatedAt: SalienceTime
+  readonly facts?: {
+    readonly accessCount?: number
+  }
+}
+
+export interface SalienceHit<T extends SalienceHitRecord = SalienceHitRecord> {
+  readonly record: T
+  readonly score: number
+}
+
+export interface RankHitsBySalienceOptions {
+  readonly now: SalienceTime
+  readonly halfLifeDays?: number
+  readonly limit?: number
+}
+
+/**
+ * Rank retrieval hits by the salience of each hit's record in descending
+ * order. Ties keep the original hit order, `limit` truncates the result when
+ * provided, and the input array and hit objects are never mutated.
+ */
+export function rankHitsBySalience<
+  T extends SalienceHitRecord,
+  H extends SalienceHit<T> = SalienceHit<T>,
+>(
+  hits: readonly H[],
+  options: RankHitsBySalienceOptions,
+): H[] {
+  const ranked = hits
+    .map((hit, index) => ({
+      hit,
+      score: scoreMemory({
+        confidence: hit.record.confidence,
+        updatedAt: hit.record.updatedAt,
+        accessCount: hit.record.facts?.accessCount,
+        now: options.now,
+        halfLifeDays: options.halfLifeDays,
+      }),
+      index,
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ hit }) => hit)
+
+  if (options.limit === undefined) return ranked
+  if (!Number.isFinite(options.limit)) return ranked
+  return ranked.slice(0, Math.max(0, Math.floor(options.limit)))
 }

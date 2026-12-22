@@ -36,6 +36,16 @@ export interface MemoryQuery {
    */
   readonly ttlDays?: number
   readonly limit?: number
+  /**
+   * Result ordering: `"score"` (default) keeps store relevance ordering;
+   * `"salience"` re-ranks candidates by salience before truncating to `limit`.
+   */
+  readonly rankBy?: "score" | "salience"
+  /**
+   * Accumulate access counts for returned records when the store supports
+   * `touchAccess`. Does not affect score or result ordering.
+   */
+  readonly trackAccess?: boolean
 }
 
 /** Options for explicitly persisting TTL-expired facts as superseded. */
@@ -81,6 +91,11 @@ export interface TextMemoryStore {
   get(id: string): Promise<MemoryRecord | null>
   /** Delete one record by id. Deleting an unknown id is a no-op. */
   delete(id: string): Promise<void>
+  /**
+   * Increment `facts.accessCount` for records matching `ids` (missing starts at
+   * 1) without changing `updatedAt`; unknown ids are ignored.
+   */
+  touchAccess?(ids: readonly string[]): Promise<void>
   /** Returns the number of deleted records. */
   deleteScope(scope: MemoryScopeRef): Promise<number>
   search(query: MemoryQuery): Promise<readonly MemoryHit[]>

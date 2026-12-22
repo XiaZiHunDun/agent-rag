@@ -79,6 +79,20 @@ export class InMemoryTextStore implements TextMemoryStore {
     this.deleteSync(id)
   }
 
+  async touchAccess(ids: readonly string[]): Promise<void> {
+    for (const id of new Set(ids)) {
+      const record = this.records.get(id)
+      if (record === undefined) continue
+      const current = record.facts?.accessCount
+      const accessCount =
+        typeof current === "number" && Number.isFinite(current) ? current + 1 : 1
+      this.storeSync({
+        ...record,
+        facts: { ...(record.facts ?? {}), accessCount },
+      })
+    }
+  }
+
   async deleteScope(scope: MemoryScopeRef): Promise<number> {
     const issues = validateScopeRef(scope)
     if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)

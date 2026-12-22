@@ -215,7 +215,7 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 - **后续**：SQLite 迁移与备份演练、embedding 向量召回与 rerank（在不改变 `TextMemoryStore` 契约的前提下加混合检索层）。
 - **`projects.json` 暂不并入 SQLite**（2026-11-30 评估）：它只有项目身份/别名，数据量小、与记忆 scope 解耦，且 SQLite 与 JSON 两种 store 共用同一份注册表；并入 SQLite 需要新增表与双向迁移，却没有召回或维护收益。需要时再单独做迁移工具，不影响当前契约。
 
-`TextMemoryStore` 契约（upsert/get/delete/deleteScope/search/markExpired/listAll/stats/addFeedback/listFeedback/feedbackStats）
+`TextMemoryStore` 契约（upsert/get/delete/touchAccess/deleteScope/search/markExpired/listAll/stats/addFeedback/listFeedback/feedbackStats）
 是存储可替换的边界。`listAll` 只供备份/导出使用，绕过作用域过滤；召回仍必须走 `search(scope)`。
 反馈相关方法的三类实现：JSON 快照从 `version: 1` 升到 `version: 2`（新增 `feedback: []`，
 仍可读 v1 文件；有反馈写入时才改写为 v2）、SQLite 新建 `memory_feedback` 表

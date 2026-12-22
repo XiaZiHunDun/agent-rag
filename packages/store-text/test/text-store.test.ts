@@ -208,3 +208,35 @@ test("listAll returns every scope including secret records, sorted by id", async
   )
   assert.equal(all.find((item) => item.id === "u")?.sensitivity, "secret")
 })
+
+test("touchAccess increments facts.accessCount without changing updatedAt", async () => {
+  const store = new InMemoryTextStore()
+  await store.upsert(
+    record(p1, {
+      id: "hit",
+      title: "命中",
+      text: "被访问的记录",
+      facts: { kept: "yes" },
+      updatedAt: "2026-11-01T00:00:00Z",
+    }),
+  )
+
+  await store.touchAccess(["hit", "missing"])
+  const first = await store.get("hit")
+  assert.equal(first?.facts?.accessCount, 1)
+  assert.equal(first?.facts?.["kept"], "yes")
+  assert.equal(first?.updatedAt, "2026-11-01T00:00:00Z")
+
+  await store.touchAccess(["hit"])
+  const second = await store.get("hit")
+  assert.equal(second?.facts?.accessCount, 2)
+  assert.equal(second?.updatedAt, "2026-11-01T00:00:00Z")
+
+  await store.touchAccess(["missing"])
+
+  const reloaded = new InMemoryTextStore()
+  reloaded.loadRecords(store.snapshot())
+  const persisted = await reloaded.get("hit")
+  assert.equal(persisted?.facts?.accessCount, 2)
+  assert.equal(persisted?.updatedAt, "2026-11-01T00:00:00Z")
+})

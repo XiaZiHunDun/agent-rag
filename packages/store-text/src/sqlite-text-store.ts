@@ -436,6 +436,26 @@ export class SqliteTextStore implements TextMemoryStore {
     })
   }
 
+  async touchAccess(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return
+    const uniqueIds = [...new Set(ids)]
+    this.transaction(() => {
+      const select = this.statement("SELECT * FROM memory_records WHERE id = ?")
+      for (const id of uniqueIds) {
+        const row = select.get(id) as unknown as MemoryRow | undefined
+        if (row === undefined) continue
+        const record = rowToRecord(row)
+        const current = record.facts?.accessCount
+        const accessCount =
+          typeof current === "number" && Number.isFinite(current) ? current + 1 : 1
+        this.writeRecord({
+          ...record,
+          facts: { ...(record.facts ?? {}), accessCount },
+        })
+      }
+    })
+  }
+
   async deleteScope(scope: MemoryScopeRef): Promise<number> {
     return this.transaction(() => {
       const match = "SELECT id FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ?"

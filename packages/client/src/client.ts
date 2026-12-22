@@ -1,6 +1,9 @@
 import {
+  MAX_MEMORY_LIMIT,
   assertSupersedeTargetsInScope,
   projectAndStore,
+  rankHitsBySalience,
+  resolveLimit,
   retireSupersededRecords,
   type MemoryHit,
   type MemoryQuery,
@@ -80,7 +83,29 @@ export class AgentRagClient {
   }
 
   async recall(query: MemoryQuery): Promise<readonly MemoryHit[]> {
-    return searchVisible(this.store, query, query.includeCandidates === true)
+    let hits: readonly MemoryHit[]
+    if (query.rankBy === "salience") {
+      const limit = resolveLimit(query.limit)
+      const candidateQuery: MemoryQuery = {
+        ...query,
+        limit: Math.min(MAX_MEMORY_LIMIT, limit * 3),
+      }
+      const candidates = await searchVisible(
+        this.store,
+        candidateQuery,
+        query.includeCandidates === true,
+      )
+      hits = rankHitsBySalience(candidates, {
+        now: query.now ?? new Date().toISOString(),
+        limit,
+      })
+    } else {
+      hits = await searchVisible(this.store, query, query.includeCandidates === true)
+    }
+    if (query.trackAccess === true && this.store.touchAccess !== undefined) {
+      await this.store.touchAccess(hits.map((hit) => hit.record.id))
+    }
+    return hits
   }
 
   /** Recall user + project memory and render an injectable system-prompt block. */
