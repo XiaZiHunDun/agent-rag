@@ -33,8 +33,8 @@ function record(
     source: { kind: "manual", ref: `test:${id}`, client: "cli" },
     confidence: 0.8,
     sensitivity: "normal",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
     ...overrides,
   }
 }

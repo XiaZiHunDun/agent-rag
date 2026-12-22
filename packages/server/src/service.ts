@@ -38,7 +38,11 @@ import {
   type ProjectionEvent,
   type TextMemoryStore,
 } from "@agent-rag/core"
-import { ButlerSessionProjector, TaskResultProjector } from "@agent-rag/projectors"
+import {
+  ButlerSessionProjector,
+  FactCompactionProjector,
+  TaskResultProjector,
+} from "@agent-rag/projectors"
 import { enrichProjectLocator } from "./project-discovery.ts"
 
 export interface AgentRagServiceOptions {
@@ -529,7 +533,11 @@ export class AgentRagService {
     this.client = new AgentRagClient({
       store: options.store,
       checkpointStore: new InMemoryProjectionCheckpointStore(),
-      projectors: [new ButlerSessionProjector(), new TaskResultProjector()],
+      projectors: [
+        new ButlerSessionProjector(),
+        new TaskResultProjector(),
+        new FactCompactionProjector(),
+      ],
     })
   }
 

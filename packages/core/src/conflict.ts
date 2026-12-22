@@ -1,5 +1,7 @@
 export type ConflictSource = "user" | "doc" | "inferred" | (string & {})
 
+export type ConflictStrategy = "prefer-user" | "prefer-newer" | "prefer-confidence"
+
 export interface ConflictFact {
   readonly id: string
   readonly subject: string
@@ -83,19 +85,46 @@ function compareFacts(a: ConflictFact, b: ConflictFact): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
+function compareByStrategy(
+  a: ConflictFact,
+  b: ConflictFact,
+  strategy: ConflictStrategy | undefined,
+): number {
+  if (strategy === undefined) return compareFacts(a, b)
+
+  let primary = 0
+  if (strategy === "prefer-user") {
+    primary = authority(b) - authority(a)
+  } else if (strategy === "prefer-newer") {
+    const aMs = updatedAtMs(a)
+    const bMs = updatedAtMs(b)
+    if (aMs !== bMs) primary = bMs > aMs ? 1 : -1
+  } else if (strategy === "prefer-confidence") {
+    const aConfidence = confidenceOf(a)
+    const bConfidence = confidenceOf(b)
+    if (aConfidence !== bConfidence) primary = bConfidence > aConfidence ? 1 : -1
+  }
+
+  return primary !== 0 ? primary : compareFacts(a, b)
+}
+
 /**
  * Resolve conflicts among active facts that share `subject + predicate` but
  * disagree on `value`.
  *
- * Winner order: source authority (`user > doc > inferred`) → newer `updatedAt`
- * → higher `confidence` (then deterministic id order). Losers are returned with
- * `status: "superseded"` and `reason: "conflict:<winnerId>"`.
+ * Winner order by default: source authority (`user > doc > inferred`) → newer
+ * `updatedAt` → higher `confidence` (then deterministic id order). An optional
+ * `strategy` promotes one criterion ahead of that order (`prefer-user`,
+ * `prefer-newer`, `prefer-confidence`); ties fall back to the default rules.
+ * Losers are returned with `status: "superseded"` and
+ * `reason: "conflict:<winnerId>"`.
  *
  * Pure: the input facts are never mutated. Re-running on `resolved` is a no-op
  * because only the winner remains active.
  */
 export function resolveConflicts<F extends ConflictFact>(
   facts: readonly F[],
+  strategy?: ConflictStrategy,
 ): ResolveConflictsResult<F> {
   const groups = new Map<string, F[]>()
   for (const fact of facts) {
@@ -114,7 +143,7 @@ export function resolveConflicts<F extends ConflictFact>(
     const distinctValues = new Set(group.map((fact) => valueKey(fact.value)))
     if (distinctValues.size < 2) continue
 
-    const winner = [...group].sort(compareFacts)[0]!
+    const winner = [...group].sort((a, b) => compareByStrategy(a, b, strategy))[0]!
     for (const fact of group) {
       if (fact.id === winner.id) continue
       const reason = `conflict:${winner.id}`

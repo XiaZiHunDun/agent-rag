@@ -46,6 +46,33 @@ test("updateFact 未知 id 原样返回", () => {
   assert.deepEqual(result, facts)
 })
 
+test("updateFact 连续三次更新形成正确 prevId 链且不修改原数组", () => {
+  const facts = baseFacts()
+  const original = facts[0]!
+
+  const afterFirst = updateFact(facts, original.id, { value: "北京" })
+  const first = afterFirst.find((fact) => fact.status === "active")!
+  const afterSecond = updateFact(afterFirst, first.id, { value: "深圳" })
+  const second = afterSecond.find((fact) => fact.status === "active")!
+  const afterThird = updateFact(afterSecond, second.id, { value: "广州" })
+  const third = afterThird.find((fact) => fact.status === "active")!
+
+  assert.equal(afterThird.length, 4)
+  assert.equal(third.value, "广州")
+  assert.equal(third.prevId, second.id)
+  assert.equal(second.prevId, first.id)
+  assert.equal(first.prevId, original.id)
+  assert.equal(afterThird.find((fact) => fact.id === second.id)!.status, "superseded")
+  assert.equal(afterThird.find((fact) => fact.id === first.id)!.status, "superseded")
+  assert.equal(afterThird.find((fact) => fact.id === original.id)!.status, "superseded")
+
+  assert.equal(facts.length, 1, "原数组长度不应被修改")
+  assert.equal(facts[0], original, "原数组元素不应被替换")
+  assert.equal(original.status, "active")
+  assert.equal(original.value, "上海")
+  assert.equal(original.prevId, undefined)
+})
+
 test("updateFact 连续两次更新形成 prevId 链", () => {
   const facts = baseFacts()
   const first = facts[0]!

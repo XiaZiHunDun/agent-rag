@@ -2,7 +2,25 @@ export { TextIndex, tokenize } from "./text-index.ts"
 export type { TextSearchHit } from "./text-index.ts"
 export { InMemoryTextStore } from "./in-memory-text-store.ts"
 export type { InMemoryTextStoreOptions } from "./in-memory-text-store.ts"
-export { DEFAULT_TTL_DAYS } from "./expiry.ts"
+export {
+  DEFAULT_TTL_DAYS,
+  expiredChanges,
+  filterExpiredHits,
+  resolveMarkExpiredInput,
+  resolveTtlDays,
+} from "./expiry.ts"
+export type { ResolvedMarkExpired } from "./expiry.ts"
+export {
+  normalizeFactValue,
+  normalizeRecordFacts,
+  prepareRecordForUpsert,
+} from "./fact-upsert.ts"
+export {
+  consolidateRecords,
+  consolidateRecordsSafely,
+  factConsolidationHooks,
+  logFactConsolidationError,
+} from "./fact-consolidation.ts"
 export { JsonTextStore } from "./json-text-store.ts"
 export type {
   JsonTextStoreLockOptions,

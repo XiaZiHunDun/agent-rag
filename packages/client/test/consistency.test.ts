@@ -15,7 +15,9 @@ const projectScope = {
   projectId: "proj-1",
 }
 
-const createdAt = "2026-01-01T00:00:00.000Z"
+const nowMs = Date.now()
+const createdAt = new Date(nowMs - 60 * 60 * 1000).toISOString()
+const retirementAt = new Date(nowMs - 60 * 1000).toISOString()
 
 function memory(overrides: {
   readonly text: string
@@ -48,12 +50,12 @@ test("superseding a record retires the old one from default recall", async () =>
   const replacement = memory({
     text: "测试框架使用 Vitest",
     supersedes: [old.id],
-    validFrom: "2026-06-01T00:00:00.000Z",
+    validFrom: retirementAt,
   })
   const retired = await client.remember(replacement)
 
   assert.deepEqual(retired, [old.id])
-  assert.equal((await client.get(old.id))?.validTo, "2026-06-01T00:00:00.000Z")
+  assert.equal((await client.get(old.id))?.validTo, retirementAt)
 
   const hits = await client.recall({ scope: projectScope, text: "测试框架" })
   assert.equal(hits.length, 1)
@@ -103,7 +105,7 @@ test("projected records also retire their superseded predecessors", async () => 
   const replacement = memory({
     text: "测试框架使用 Vitest",
     supersedes: [old.id],
-    validFrom: "2026-06-01T00:00:00.000Z",
+    validFrom: retirementAt,
   })
   const projector: Projector = {
     name: "manual-replacement",
@@ -126,7 +128,7 @@ test("projected records also retire their superseded predecessors", async () => 
   })
 
   assert.equal(report.written, 1)
-  assert.equal((await client.get(old.id))?.validTo, "2026-06-01T00:00:00.000Z")
+  assert.equal((await client.get(old.id))?.validTo, retirementAt)
   const hits = await client.recall({ scope: projectScope, text: "测试框架" })
   assert.equal(hits.length, 1)
   assert.equal(hits[0]?.record.id, replacement.id)

@@ -10,6 +10,7 @@
     "./projector": "./src/projector.ts",
     "./retrieval": "./src/retrieval.ts",
     "./compact": "./src/compact.ts",
-    "./history": "./src/history.ts"
+    "./history": "./src/history.ts",
+    "./recall": "./src/recall.ts"
   }
 }

@@ -72,6 +72,93 @@ test("冲突时按 source 权威度、updatedAt、confidence 裁决", () => {
   assert.equal(confidenceTie.resolved.find((item) => item.id === "low")?.reason, "conflict:high")
 })
 
+test("strategy=prefer-user 优先 user 来源，不传 strategy 行为不变", () => {
+  const facts = [
+    fact({ id: "user-old", source: "user", updatedAt: "2026-01-01T00:00:00.000Z", confidence: 0.1, value: "vim" }),
+    fact({ id: "doc-new", source: "doc", updatedAt: "2026-03-01T00:00:00.000Z", confidence: 0.99, value: "emacs" }),
+    fact({ id: "inferred-newer", source: "inferred", updatedAt: "2026-04-01T00:00:00.000Z", confidence: 0.99, value: "nano" }),
+  ]
+
+  const preferred = resolveConflicts(facts, "prefer-user")
+  const preferredById = new Map(preferred.resolved.map((item) => [item.id, item]))
+  assert.equal(preferredById.get("user-old")?.status, "active")
+  assert.equal(preferredById.get("doc-new")?.reason, "conflict:user-old")
+  assert.equal(preferredById.get("inferred-newer")?.reason, "conflict:user-old")
+
+  const fallback = resolveConflicts(facts)
+  const fallbackById = new Map(fallback.resolved.map((item) => [item.id, item]))
+  assert.equal(fallbackById.get("user-old")?.status, "active")
+  assert.equal(fallbackById.get("doc-new")?.reason, "conflict:user-old")
+  assert.equal(fallbackById.get("inferred-newer")?.reason, "conflict:user-old")
+  assert.deepEqual(
+    fallback.decisions.map((decision) => [decision.id, decision.winnerId]),
+    [
+      ["doc-new", "user-old"],
+      ["inferred-newer", "user-old"],
+    ],
+  )
+})
+
+test("strategy=prefer-newer 取 updatedAt 较新者，平局退回现有规则", () => {
+  const facts = [
+    fact({ id: "user-old", source: "user", updatedAt: "2026-01-01T00:00:00.000Z", value: "vim" }),
+    fact({ id: "doc-new", source: "doc", updatedAt: "2026-03-01T00:00:00.000Z", value: "emacs" }),
+  ]
+
+  const preferred = resolveConflicts(facts, "prefer-newer")
+  const preferredById = new Map(preferred.resolved.map((item) => [item.id, item]))
+  assert.equal(preferredById.get("doc-new")?.status, "active")
+  assert.equal(preferredById.get("user-old")?.reason, "conflict:doc-new")
+
+  // 不传 strategy 时仍按原有权威度规则，user 胜出。
+  const fallback = resolveConflicts(facts)
+  const fallbackById = new Map(fallback.resolved.map((item) => [item.id, item]))
+  assert.equal(fallbackById.get("user-old")?.status, "active")
+  assert.equal(fallbackById.get("doc-new")?.reason, "conflict:user-old")
+
+  // updatedAt 相同时退回原有规则：source 权威度更高的 user 胜出。
+  const tie = resolveConflicts(
+    [
+      fact({ id: "doc-tie", source: "doc", updatedAt: "2026-02-01T00:00:00.000Z", value: "emacs" }),
+      fact({ id: "user-tie", source: "user", updatedAt: "2026-02-01T00:00:00.000Z", value: "vim" }),
+    ],
+    "prefer-newer",
+  )
+  const tieById = new Map(tie.resolved.map((item) => [item.id, item]))
+  assert.equal(tieById.get("user-tie")?.status, "active")
+  assert.equal(tieById.get("doc-tie")?.reason, "conflict:user-tie")
+})
+
+test("strategy=prefer-confidence 取 confidence 较高者，平局退回现有规则", () => {
+  const facts = [
+    fact({ id: "user-low", source: "user", confidence: 0.2, value: "vim" }),
+    fact({ id: "doc-high", source: "doc", confidence: 0.9, value: "emacs" }),
+  ]
+
+  const preferred = resolveConflicts(facts, "prefer-confidence")
+  const preferredById = new Map(preferred.resolved.map((item) => [item.id, item]))
+  assert.equal(preferredById.get("doc-high")?.status, "active")
+  assert.equal(preferredById.get("user-low")?.reason, "conflict:doc-high")
+
+  // 不传 strategy 时仍按原有权威度规则，user 胜出。
+  const fallback = resolveConflicts(facts)
+  const fallbackById = new Map(fallback.resolved.map((item) => [item.id, item]))
+  assert.equal(fallbackById.get("user-low")?.status, "active")
+  assert.equal(fallbackById.get("doc-high")?.reason, "conflict:user-low")
+
+  // confidence 相同时退回原有规则：source 权威度更高的 user 胜出。
+  const tie = resolveConflicts(
+    [
+      fact({ id: "doc-tie", source: "doc", confidence: 0.5, value: "emacs" }),
+      fact({ id: "user-tie", source: "user", confidence: 0.5, value: "vim" }),
+    ],
+    "prefer-confidence",
+  )
+  const tieById = new Map(tie.resolved.map((item) => [item.id, item]))
+  assert.equal(tieById.get("user-tie")?.status, "active")
+  assert.equal(tieById.get("doc-tie")?.reason, "conflict:user-tie")
+})
+
 test("重复调用幂等且不修改输入", () => {
   const facts = [
     fact({ id: "user", source: "user", value: "vim" }),

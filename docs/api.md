@@ -880,6 +880,46 @@ JSONL 每一行是一个完整的 `MemoryRecord` JSON 对象：记录按 `id` �
 只有带 `--force` 才覆盖。导入不按 `--owner` 过滤，备份中的 `ownerId` /
 `projectId` 原样保留，便于跨机器迁移。
 
+## Core 公开 API
+
+下列 helper 由 `@agent-rag/core` 根入口（`packages/core/src/index.ts`）导出，可直接从包入口导入。
+
+### `extractFacts`
+
+```ts
+function extractFacts(text: string): ExtractedFact[]
+
+interface ExtractedFact {
+  subject: string
+  predicate: string
+  value: string
+  confidence: number
+}
+```
+
+按确定性规则从中文句子中抽取事实：支持「我的属性是值」「用户的属性是值」以及「X的Y是Z」句式；第一人称主语「我」会归一为「用户」。按 `subject` + `predicate` + `value` 去重，结果顺序与文本中出现顺序一致，`confidence` 固定为 `0.9`。非字符串、空字符串或没有匹配句式时返回空数组 `[]`，不抛错。
+
+### `updateFact`
+
+```ts
+function updateFact<F extends RevisionFact>(
+  facts: readonly F[],
+  id: string,
+  patch: Partial<F>,
+): readonly F[]
+
+interface RevisionFact {
+  readonly id: string
+  readonly status?: string
+  readonly reason?: string
+  readonly prevId?: string
+  readonly updatedAt?: string | number | Date
+  readonly [key: string]: unknown
+}
+```
+
+对 `facts` 中 `id` 匹配的事实做版本化更新，返回新数组：旧版本保留在原位置，但被替换为 `status: "superseded"`、`reason: "revised:<newId>"` 的副本；新版本追加在数组末尾，继承旧版本字段并应用 `patch`，拥有新的 `id`、`status: "active"`、当前 ISO 时间的 `updatedAt`，且 `prevId` 指向旧版本的 `id`。连续更新时，每次新版本的 `prevId` 都指向上一次 active 版本，形成可回溯的版本链。输入数组与其中的事实对象都不会被原地修改；`id` 不存在时原样返回传入的数组引用。
+
 ## 错误码与排查
 
 ### 退出码
