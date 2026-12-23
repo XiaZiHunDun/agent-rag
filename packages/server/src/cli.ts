@@ -69,6 +69,8 @@ interface CliValues {
   readonly supersedes?: readonly string[]
   readonly "valid-from"?: string
   readonly "valid-to"?: string
+  readonly "ttl-days"?: string
+  readonly now?: string
   readonly facts?: string
   readonly sensitivity?: string
   readonly tag?: string[]
@@ -109,9 +111,11 @@ Commands:
   mcp                     Run an MCP stdio server (for dsh-wfxm, IDE agents)
   serve                   Run the HTTP JSON API server
   inject                  Print an injectable memory block for a goal
+  compact                 Summarize active facts in a scope without writing
   recall [query]          Search memory and print hits as JSON
   remember                Save one durable fact
   forget                  Delete a whole scope, one source, or one id
+  expire                  Archive expired records into forgotten memory
   purge --expired         Delete every record whose validTo has passed
   resolve                 Resolve a project locator to a stable projectId
   stats                   Print record counts by scope, kind or source
@@ -156,6 +160,11 @@ inject options:
   --goal <text>           Current task goal
   --max-chars <n>         Context budget (integer >= 200, default: 2500)
   --include-sensitive     Include sensitivity=secret records
+
+compact options:
+  --max-chars <n>         Summary budget (integer >= 0, default: 2500)
+  Reads the target user scope, or the project scope when --project or
+  --project-id is given. Original records are never modified.
 
 recall options:
   --kind <kind>           Filter by memory kind; repeat for any-of (trimmed, deduped)
@@ -215,6 +224,12 @@ forget options:
   current scope: project when --project or --project-id is given, otherwise
   the user scope.
 
+expire options:
+  --ttl-days <n>          Expire records older than this many days (positive
+                          integer; default: store TTL, 180 days)
+  --now <ISO>             Evaluate expiry at this timestamp (default: now)
+  Without --project/--project-id, checks every scope owned by the caller.
+
 purge options:
   --expired               Required; select records whose validTo has passed
                           across user and project scopes
@@ -268,12 +283,14 @@ Examples:
   agent-rag mcp --remote http://127.0.0.1:8787 --project ~/projects/agent-rag
   agent-rag serve --owner user_me --port 8787
   agent-rag inject --owner user_me --project . --goal "修复登录超时"
+  agent-rag compact --owner user_me --project . --max-chars 1200
   agent-rag recall --owner user_me --project . 发布 --kind convention --tag release
   agent-rag recall --owner user_me --include-sensitive --include-expired
   agent-rag resolve --remote-url git@github.com:owner/repo.git
   agent-rag forget --owner user_me --project . --yes
   agent-rag forget --source wfxm --yes
   agent-rag forget --id mem_abc123 --yes
+  agent-rag expire --owner user_me --project . --ttl-days 180
   agent-rag stats --by-kind --by-source
   agent-rag purge --expired --dry-run
   agent-rag purge --expired --yes
@@ -1139,6 +1156,16 @@ function parseMaxChars(raw: string | undefined): number | undefined {
   return value
 }
 
+function parseCompactMaxChars(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  const value = Number(trimmed)
+  if (!trimmed || !Number.isInteger(value) || value < 0) {
+    throw new Error(`invalid --max-chars: ${raw} (expected an integer >= 0)`)
+  }
+  return value
+}
+
 function parseRememberKind(raw: string): MemoryKind {
   const kind = raw.trim()
   if (!RECALL_KINDS.has(kind as MemoryKind)) {
@@ -1260,6 +1287,21 @@ async function commandInject(values: CliValues, positionals: readonly string[]):
   console.error(
     `[agent-rag] entries=${result.entries.length} chars=${result.usedChars}${result.truncated ? " truncated" : ""}`,
   )
+}
+
+async function commandCompact(values: CliValues): Promise<void> {
+  const maxChars = parseCompactMaxChars(values["max-chars"])
+  const ownerId = requireOwner(values)
+  const stores = await loadStores(values)
+  const projectRoots = parseProjectRoots(values)
+  const projectId = await resolveProjectId(stores, values, projectRoots)
+  const service = createService(stores, values, projectId, projectRoots)
+  const result = await service.compact({
+    ownerId,
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(maxChars === undefined ? {} : { maxChars }),
+  })
+  console.log(JSON.stringify(result, null, 2))
 }
 
 async function commandRemember(values: CliValues): Promise<void> {
@@ -1428,6 +1470,25 @@ async function commandForget(values: CliValues): Promise<void> {
   console.log(JSON.stringify({ deleted, scope: projectId ? "project" : "user" }, null, 2))
 }
 
+async function commandExpire(values: CliValues): Promise<void> {
+  const ownerId = requireOwner(values)
+  const stores = await loadStores(values)
+  const projectRoots = parseProjectRoots(values)
+  const projectId = await resolveProjectId(stores, values, projectRoots)
+  let ttlDays: number | undefined
+  if (values["ttl-days"] !== undefined) {
+    ttlDays = Number(values["ttl-days"])
+  }
+  const service = createService(stores, values, projectId, projectRoots)
+  const expired = await service.markExpired({
+    ownerId,
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(ttlDays === undefined ? {} : { ttlDays }),
+    ...(values.now === undefined ? {} : { now: values.now }),
+  })
+  console.log(JSON.stringify({ expired }, null, 2))
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   const command = argv[0]
@@ -1473,6 +1534,8 @@ async function main(): Promise<void> {
     supersedes: { type: "string" as const, multiple: true as const },
     "valid-from": { type: "string" as const },
     "valid-to": { type: "string" as const },
+    "ttl-days": { type: "string" as const },
+    now: { type: "string" as const },
     facts: { type: "string" as const },
     sensitivity: { type: "string" as const },
     tag: { type: "string" as const, multiple: true as const },
@@ -1569,8 +1632,14 @@ async function main(): Promise<void> {
     case "inject":
       await commandInject(cliValues, positionals)
       return
+    case "compact":
+      await commandCompact(cliValues)
+      return
     case "remember":
       await commandRemember(cliValues)
+      return
+    case "expire":
+      await commandExpire(cliValues)
       return
     case "forget":
       await commandForget(cliValues)

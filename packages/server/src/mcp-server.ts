@@ -6,6 +6,7 @@ import {
   MEMORY_FEEDBACK_SURFACES,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
+  type ForgottenFact,
   type ForgottenSummary,
   type MemoryFacts,
   type MemoryHit,
@@ -26,6 +27,7 @@ import type {
   TaskReportInput,
 } from "@agent-rag/client"
 import type {
+  ExpireRequest,
   FeedbackWriteRequest,
   HistoryRequest,
   ListForgottenRequest,
@@ -54,6 +56,7 @@ export interface McpMemoryBackend {
   listForgotten?(
     request: ListForgottenRequest,
   ): Promise<readonly ForgottenSummary[]>
+  markExpired?(request: ExpireRequest): Promise<readonly ForgottenFact[]>
   restore?(request: RestoreRequest): Promise<readonly string[]>
   history?(request: HistoryRequest): Promise<readonly MemoryRecord[]>
   revise?(request: ReviseRequest): Promise<MemoryRecord>
@@ -129,6 +132,14 @@ const forgottenOutputSchema = {
     z.object({
       id: z.string(),
       title: z.string(),
+      reason: z.string(),
+    }),
+  ),
+}
+const expireOutputSchema = {
+  expired: z.array(
+    z.object({
+      id: z.string(),
       reason: z.string(),
     }),
   ),
@@ -688,6 +699,49 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.limit === undefined ? {} : { limit: args.limit }),
       })
       const payload = { forgotten }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
+    },
+  )
+
+  server.registerTool(
+    "memory_expire",
+    {
+      title: "Archive expired memory",
+      description:
+        "Archive expired records into forgotten memory for the configured owner. Optionally restrict the check to one project, set the TTL in days, or evaluate at an explicit time.",
+      annotations: { idempotentHint: true, openWorldHint: false },
+      outputSchema: expireOutputSchema,
+      inputSchema: {
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional project boundary; omit to check all owner scopes"),
+        ttlDays: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Records older than this many days expire; defaults to store TTL"),
+        now: z
+          .string()
+          .optional()
+          .describe("ISO timestamp used as the expiry evaluation time"),
+      },
+    },
+    async (args) => {
+      if (typeof service.markExpired !== "function") {
+        throw new Error("memory backend does not support markExpired")
+      }
+      const expired = await service.markExpired({
+        ownerId: requireOwner(),
+        ...(args.projectId === undefined ? {} : { projectId: args.projectId }),
+        ...(args.ttlDays === undefined ? {} : { ttlDays: args.ttlDays }),
+        ...(args.now === undefined ? {} : { now: args.now }),
+      })
+      const payload = { expired }
       return {
         content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
         structuredContent: payload,

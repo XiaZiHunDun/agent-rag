@@ -647,6 +647,22 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "POST" && path === "/v1/expire") {
+          const requestedOwner = optionalString(body, "ownerId")
+          const resolvedOwner = requestedOwner ?? ownerId
+          const projectId = optionalString(body, "projectId")
+          const ttlDays = optionalNumber(body, "ttlDays")
+          const now = optionalString(body, "now")
+          const expired = await service.markExpired({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(ttlDays === undefined ? {} : { ttlDays }),
+            ...(now === undefined ? {} : { now }),
+          })
+          sendJson(response, 200, { expired })
+          return
+        }
+
         if (request.method === "POST" && path === "/v1/restore") {
           const requestedOwner = optionalString(body, "ownerId")
           const resolvedOwner = requestedOwner ?? ownerId
@@ -676,6 +692,20 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             patch,
           })
           sendJson(response, 200, { record })
+          return
+        }
+
+        if (request.method === "POST" && path === "/v1/compact") {
+          const requestedOwner = optionalString(body, "ownerId")
+          const resolvedOwner = requestedOwner ?? ownerId
+          const projectId = optionalString(body, "projectId")
+          const maxChars = optionalNumber(body, "maxChars")
+          const result = await service.compact({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(maxChars === undefined ? {} : { maxChars }),
+          })
+          sendJson(response, 200, result)
           return
         }
 
@@ -726,9 +756,11 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/feedback/stats" ||
           path === "/v1/forget" ||
           path === "/v1/forgotten" ||
+          path === "/v1/expire" ||
           path === "/v1/restore" ||
           path === "/v1/history" ||
           path === "/v1/revise" ||
+          path === "/v1/compact" ||
           path === "/v1/projects/resolve"
         ) {
           sendJson(response, 405, { error: "method not allowed" })

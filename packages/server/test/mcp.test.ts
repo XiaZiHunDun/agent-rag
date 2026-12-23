@@ -50,6 +50,7 @@ test("mcp server exposes memory tools and shares the service state", async () =>
     const names = tools.map((tool) => tool.name).sort()
     assert.deepEqual(names, [
       "memory_context",
+      "memory_expire",
       "memory_feedback",
       "memory_history",
       "memory_list_forgotten",

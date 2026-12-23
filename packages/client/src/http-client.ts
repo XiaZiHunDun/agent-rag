@@ -1,4 +1,5 @@
 import type {
+  ForgottenFact,
   ForgottenSummary,
   MemoryFeedbackAction,
   MemoryFeedbackSurface,
@@ -67,6 +68,13 @@ export interface AgentRagHttpListForgottenRequest {
   readonly ownerId?: string
   readonly projectId?: string
   readonly limit?: number
+}
+
+export interface AgentRagHttpExpireRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly ttlDays?: number
+  readonly now?: string
 }
 
 export interface AgentRagHttpRestoreRequest {
@@ -230,6 +238,17 @@ export class AgentRagHttpClient {
       `/v1/forgotten?${params.toString()}`,
     )
     return result.forgotten
+  }
+
+  async markExpired(
+    request: AgentRagHttpExpireRequest = {},
+  ): Promise<readonly ForgottenFact[]> {
+    const result = await this.call<{ expired: readonly ForgottenFact[] }>(
+      "POST",
+      "/v1/expire",
+      this.withOwner(request),
+    )
+    return result.expired
   }
 
   async restore(request: AgentRagHttpRestoreRequest): Promise<readonly string[]> {

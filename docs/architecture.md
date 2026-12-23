@@ -275,6 +275,7 @@ inode/size/mtime：变化时从磁盘重读并重建索引，因此 serve 与 CL
 | 写入 | 请求内同步，写完才返回 | `remember`、`reportTask`、`reportSession`、嵌入式 `project`、`import` | 仅目标记录自己的 scope；`supersedes` 跨 scope 直接拒绝 |
 | 投影 | 写入之前，在 `report*` / `project` 调用内 | `ButlerSessionProjector`、`TaskResultProjector` 或自定义 projector | 会话投影产出 user scope；任务投影产出 project scope |
 | 检索 | 每次 `recall` / `inject` 读取时 | 只读查询 | 单次查询只读一个 scope；`inject` 分别读一次 user 和当前 project |
+| 过期归档 | 手动调用 service / HTTP / MCP / CLI 时 | `markExpired`、`POST /v1/expire`、`memory_expire`、`expire` | 当前 owner 的指定 project 或全部 scope |
 | 过期清理 | 手动执行维护命令时 | `purge --expired [--dry-run] [--yes]` | 全部 user / project scope，不按 owner 或 project 过滤 |
 | 导出 / 导入 | 手动执行维护命令时 | `export --out`、`import --in` | 全部 scope；导入保留记录自带的 `ownerId` / `projectId` |
 
@@ -303,7 +304,11 @@ checkpoint 不前进，同一批事件可重放；稳定 `stableMemoryId` 保证
 放开敏感级，过期记录始终不注入。`listAll()` 绕过作用域与过滤，只用于统计、维护和
 导出，不能用于召回。需要把 TTL 命中的记录真正标记为 `status="superseded"` 时，
 显式调用 store 的 `markExpired({ now?, ttlDays?, scope? })`；该方法返回本次标记的
-`ForgottenFact[]` 并持久化状态，普通读取不会触发写库。
+`ForgottenFact[]` 并持久化状态，普通读取不会触发写库。`AgentRagService.markExpired`
+在此之上提供 owner 校验、`ttlDays`（有限正整数，省略沿用 store 默认）与 `now` 校验，
+并在省略 `projectId` 时汇总该 owner 的 user scope 与各 project scope；该能力透传到
+HTTP `POST /v1/expire`、MCP `memory_expire` 与 CLI `expire`。归档后的记录进入
+`listForgotten`，可用 `restore` 恢复。
 
 **回收站**：可选方法 `listForgotten(scope?, limit?)` 列出可恢复的 `superseded` 记录
 （不包含 `reason` 为 `revised:` 的修订旧版本）；`restore(ids, now?)` 将命中的记录

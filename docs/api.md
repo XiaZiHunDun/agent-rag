@@ -308,6 +308,18 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 返回 `{ "forgotten": [{ "id", "title", "reason" }] }`，不包含因 `revised:`
 而被替代的记录。
 
+### POST /v1/expire
+
+把当前 owner 名下的 TTL 过期记录归档为可恢复的遗忘记录。请求体为
+`{ "ownerId"?: "…", "projectId"?: "…", "ttlDays"?: 180, "now"?: "2026-01-01T00:00:00Z" }`。
+`ttlDays` 可选，提供时必须是有限正整数，省略时沿用 store 默认（180 天）；
+`now` 可选，提供时必须是合法 ISO 时间，省略时使用服务端当前时间。传
+`projectId` 只检查该 project scope；省略时检查当前 owner 的 user scope 及其
+所有 project scope，不会影响其他 owner。成功返回
+`{ "expired": [{ "id": "mem_…", "reason": "expired" }] }`，归档后的记录可通过
+`GET /v1/forgotten` 列出并用 `POST /v1/restore` 恢复。
+SDK 提供对应的 `AgentRagHttpClient.markExpired`。
+
 ### POST /v1/restore
 
 恢复遗忘记录，请求体为 `{ "ownerId"?: "…", "projectId"?: "…", "ids": ["mem_…"] }`。
@@ -315,7 +327,19 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 范围校验，传入时记录必须属于该 project。恢复前会校验每条已知记录的所有权与
 project 边界，跨 owner 或跨 project 返回 400 且不执行恢复；未知或不可恢复的 id
 跳过。成功返回 `{ "restored": ["mem_…"] }`，恢复后的记录状态为 `confirmed`。
-SDK 提供对应的 `AgentRagHttpClient.listForgotten` 与 `restore`。
+SDK 提供对应的 `AgentRagHttpClient.listForgotten`、`markExpired` 与 `restore`。
+
+### POST /v1/compact
+
+只读地把当前 owner 指定作用域内的 active 记录事实压缩为摘要，不修改或删除任何原记录。
+请求体为 `{ "ownerId"?: "…", "projectId"?: "…", "maxChars"?: 2500 }`：传 `projectId`
+时读取该 project scope，省略时读取 user scope；`maxChars` 可选，必须是整数且 `>= 0`，
+省略时使用默认值 `2500`。仅 `confirmed` 或未设置 `status` 的记录参与压缩，
+`candidate` 与 `superseded` 记录会被忽略。成功返回
+`{ "summary": "…", "total": 2, "kept": 1, "dropped": 1 }`：`total` 是 active 事实总数，
+`kept` / `dropped` 分别是被保留与被预算裁剪的事实数；`summary` 用 `; ` 连接保留的
+`<subject> <predicate> <value>`，`maxChars` 为 0 时摘要为空字符串。非法 `maxChars`
+返回 400。
 
 ### GET /v1/history
 
@@ -479,9 +503,9 @@ MCP 有两种传输，暴露同一组工具与同一份记忆：
 `--project <path>` 可设置默认项目；远程 MCP 的默认项目来自 `serve --project`。
 工具声明了 MCP `annotations`（`memory_context` / `memory_recall` / `memory_stats` /
 `memory_list_forgotten` / `memory_history` 为 `readOnlyHint: true`，
-`memory_feedback` / `memory_restore` 为 `idempotentHint: true`），
+`memory_feedback` / `memory_expire` / `memory_restore` 为 `idempotentHint: true`），
 `memory_context` / `memory_recall` / `memory_feedback` / `memory_stats` /
-`memory_list_forgotten` / `memory_restore` / `memory_history` / `memory_revise`
+`memory_list_forgotten` / `memory_expire` / `memory_restore` / `memory_history` / `memory_revise`
 同时返回 `structuredContent`，便于强类型客户端直接消费。
 
 | 工具 | 参数 | 返回 |
@@ -495,6 +519,7 @@ MCP 有两种传输，暴露同一组工具与同一份记忆：
 | `memory_feedback` | `recordId`, `action`, `surface?`（默认 `recall`）, `query?`, `reason?`, `occurredAt?` | `{ accepted, duplicates }` |
 | `memory_stats` | `byKind?`, `bySource?` | 默认 `{ total, byScope }`；对应参数为 `true` 时追加 `byKind` / `bySource` |
 | `memory_list_forgotten` | `projectId?`, `limit?` | `{ forgotten: [{ id, title, reason }] }`；`limit` 为 1..50 |
+| `memory_expire` | `projectId?`, `ttlDays?`, `now?` | `{ expired: [{ id, reason }] }`；省略 `projectId` 时覆盖当前 owner 的所有 scope，归档后可进 `memory_list_forgotten` |
 | `memory_restore` | `ids`, `projectId?` | `{ restored: string[] }`；跨 owner/project 的已知 id 报错，未知 id 跳过 |
 | `memory_history` | `id`, `projectId?` | `{ history: MemoryRecord[] }`；按从旧到新返回修订链，未知 id 返回空数组 |
 | `memory_revise` | `id`, `patch`, `projectId?` | `{ record: MemoryRecord }`；`patch` 只接受可变字段，旧版本保留为 `superseded` |
@@ -565,6 +590,8 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 | `export --out <path> [--scope user\|project] [--source <client>] [--since <time>] [--until <time>] [--timezone <IANA>] [--force]` | 按可选条件导出 JSONL（默认全部记录） |
 | `import --in <path> [--force]` | 从 JSONL 按 id + checksum 导入；冲突默认整批不写入，`--force` 覆盖 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
+| `expire [--ttl-days <n>] [--now <ISO>]` | 把当前 owner 的 TTL 过期记录归档为可恢复的遗忘记录；省略 `--project` / `--project-id` 时覆盖所有 scope |
+| `compact [--max-chars <n>]` | 只读地把作用域内 active 记录事实压缩为摘要；传 `--project` / `--project-id` 时读取 project scope，否则读取 user scope |
 | `purge --expired [--dry-run] [--yes]` | 删除 `validTo` 已过期的记录（跨作用域） |
 
 ### `recall [query]`
@@ -852,6 +879,41 @@ agent-rag forget --id mem_abc123
 agent-rag forget --id mem_abc123 --yes
 # 按 id 显式 dry-run
 agent-rag forget --id mem_abc123 --dry-run --yes
+```
+
+### `expire [--ttl-days <n>] [--now <ISO>]`
+
+把当前 `--owner` 名下的 TTL 过期记录归档为 `superseded`，随后可从遗忘记录中列出并恢复；
+不会物理删除记录，也不会触及 `validTo` 过期记录（后者由 `purge --expired` 清理）。
+
+- `--ttl-days <n>`：可选，必须是有限正整数，表示 `updatedAt` 早于 `now - n 天` 的记录
+  归档；省略时使用 store 默认 180 天。非法值以退出码 1 报错。
+- `--now <ISO>`：可选，必须是合法 ISO 时间，用于计算过期；省略时使用当前时间。
+- 传 `--project` 或 `--project-id` 时只处理该 project scope；否则处理当前 owner 的
+  user scope 与所有 project scope，不影响其他 owner。
+- 成功时输出 `{ "expired": [{ "id": "mem_…", "reason": "expired" }] }`（JSON）。
+
+```bash
+agent-rag expire --owner user_me --ttl-days 180
+agent-rag expire --owner user_me --project . --ttl-days 30
+agent-rag expire --owner user_me --now 2026-12-21T00:00:00Z
+```
+
+### `compact [--max-chars <n>]`
+
+只读地把当前 `--owner` 指定作用域内的 active 记录事实压缩为摘要，不修改、不删除
+原记录。仅 `confirmed` 或未设置 `status` 的记录参与，`candidate` 与 `superseded`
+记录会被忽略。传 `--project` 或 `--project-id` 时读取 project scope，否则读取
+user scope。
+
+- `--max-chars <n>`：可选，必须是整数且 `>= 0`，默认 `2500`；非法值以退出码 1 报错。
+- 成功时输出 `{ "summary": "...", "total": N, "kept": M, "dropped": K }`（JSON）：
+  `total` 是 active 事实总数，`kept` / `dropped` 是保留与被裁剪的事实数；`summary`
+  用 `; ` 连接保留的 `<subject> <predicate> <value>`，`maxChars` 为 0 时为空字符串。
+
+```bash
+agent-rag compact --owner user_me --project . --max-chars 1200
+agent-rag compact --owner user_me
 ```
 
 ### `purge --expired`

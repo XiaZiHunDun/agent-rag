@@ -19,6 +19,7 @@ export {
   AgentRagHttpClientError,
   type AgentRagHealth,
   type AgentRagHttpClientOptions,
+  type AgentRagHttpExpireRequest,
   type AgentRagHttpForgetRequest,
   type AgentRagHttpHistoryRequest,
   type AgentRagHttpListForgottenRequest,

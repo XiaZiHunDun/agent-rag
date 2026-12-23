@@ -10,19 +10,25 @@ import {
   type TaskReportInput,
 } from "@agent-rag/client"
 import {
+  compactFacts,
   createMemoryFeedback,
   createMemoryRecord,
+  DEFAULT_CONTEXT_MAX_CHARS,
   FeedbackValidationError,
   InMemoryProjectionCheckpointStore,
   MAX_MEMORY_LIMIT,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
   normalizeTags,
+  recordMatchesScope,
+  scopeKey,
   stableMemoryId,
   TagValidationError,
   validateMemoryRecord,
+  type CompactFact,
   type FeedbackQuery,
   type FeedbackStatsQuery,
+  type ForgottenFact,
   type ForgottenSummary,
   type MemoryFeedback,
   type MemoryFeedbackAction,
@@ -92,6 +98,28 @@ export interface RestoreRequest {
   readonly ownerId?: string
   readonly projectId?: string
   readonly ids: readonly string[]
+}
+
+export interface ExpireRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly ttlDays?: number
+  readonly now?: string
+}
+
+export type MarkExpiredRequest = ExpireRequest
+
+export interface CompactRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly maxChars?: number
+}
+
+export interface CompactResult {
+  readonly summary: string
+  readonly total: number
+  readonly kept: number
+  readonly dropped: number
 }
 
 export interface HistoryRequest {
@@ -416,6 +444,14 @@ function validateInjectionRequest(request: ServiceInjectionRequest): void {
       `maxChars must be an integer >= ${MIN_CONTEXT_MAX_CHARS}`,
     )
   }
+}
+
+function validateCompactMaxChars(value: unknown): number {
+  if (value === undefined) return DEFAULT_CONTEXT_MAX_CHARS
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new AgentRagRequestError("maxChars must be an integer >= 0")
+  }
+  return value
 }
 
 /** Validate write fields that transports may pass through untyped. */
@@ -751,6 +787,96 @@ export class AgentRagService {
     return this.client.forget(scope)
   }
 
+  /**
+   * Build a compacted summary of active facts in one target scope without
+   * mutating or deleting any source record.
+   */
+  async compact(request: CompactRequest = {}): Promise<CompactResult> {
+    const fields = requireRequestObject(request, "request")
+    const ownerId = this.requireOwner(fields["ownerId"] as string | undefined)
+    const projectId = this.validateOptionalProjectId(
+      fields["projectId"] as string | undefined,
+    )
+    const maxChars = validateCompactMaxChars(fields["maxChars"])
+    const scope: MemoryScopeRef =
+      projectId === undefined
+        ? { scope: "user", ownerId }
+        : { scope: "project", ownerId, projectId }
+    const subject = scopeKey(scope)
+    const facts: CompactFact[] = []
+    for (const record of await this.store.listAll()) {
+      if (!recordMatchesScope(record, scope)) continue
+      if (record.status === "candidate" || record.status === "superseded") continue
+      if (record.facts === undefined) continue
+      for (const [predicate, value] of Object.entries(record.facts)) {
+        facts.push({
+          subject,
+          predicate,
+          value,
+          ...(record.status === undefined ? {} : { status: record.status }),
+          updatedAt: record.updatedAt,
+        })
+      }
+    }
+    const result = compactFacts(facts, maxChars)
+    return {
+      summary: result.summary,
+      total: facts.length,
+      kept: result.kept.length,
+      dropped: result.dropped.length,
+    }
+  }
+
+  /**
+   * Archive expired records for one owner into the restorable forgotten set.
+   * With projectId, only that project scope is checked; otherwise every scope
+   * owned by the caller is checked and the newly forgotten facts are combined.
+   */
+  async markExpired(request: ExpireRequest = {}): Promise<readonly ForgottenFact[]> {
+    const fields = requireRequestObject(request, "request")
+    const ownerId = this.requireRestoreOwner(fields["ownerId"] as string | undefined)
+    const projectId = this.validateOptionalProjectId(
+      fields["projectId"] as string | undefined,
+    )
+    const ttlDays = this.validateExpireTtlDays(fields["ttlDays"])
+    const now = this.validateExpireNow(fields["now"])
+    if (typeof this.store.markExpired !== "function") {
+      throw new Error("store does not support markExpired")
+    }
+
+    const options = {
+      now,
+      ...(ttlDays === undefined ? {} : { ttlDays }),
+    }
+    if (projectId !== undefined) {
+      return this.store.markExpired({
+        ...options,
+        scope: { scope: "project", ownerId, projectId },
+      })
+    }
+
+    const projectIds = new Set<string>()
+    for (const record of await this.store.listAll()) {
+      if (record.ownerId !== ownerId || record.scope !== "project") continue
+      if (record.projectId !== undefined) projectIds.add(record.projectId)
+    }
+    const expired: ForgottenFact[] = [
+      ...(await this.store.markExpired({
+        ...options,
+        scope: { scope: "user", ownerId },
+      })),
+    ]
+    for (const id of [...projectIds].sort()) {
+      expired.push(
+        ...(await this.store.markExpired({
+          ...options,
+          scope: { scope: "project", ownerId, projectId: id },
+        })),
+      )
+    }
+    return expired
+  }
+
   /** Delete one record by its global id; returns 0 when the id is unknown. */
   async forgetRecord(id: string): Promise<number> {
     const recordId = id.trim()
@@ -968,6 +1094,31 @@ export class AgentRagService {
       normalized.push(id.trim())
     }
     return normalized
+  }
+
+  private validateExpireTtlDays(ttlDays: unknown): number | undefined {
+    if (ttlDays === undefined) return undefined
+    if (
+      typeof ttlDays !== "number" ||
+      !Number.isFinite(ttlDays) ||
+      !Number.isInteger(ttlDays) ||
+      ttlDays <= 0
+    ) {
+      throw new AgentRagRequestError("ttlDays must be a positive integer")
+    }
+    return ttlDays
+  }
+
+  private validateExpireNow(now: unknown): string {
+    if (now === undefined) return this.clock()
+    if (
+      typeof now !== "string" ||
+      now.trim().length === 0 ||
+      !Number.isFinite(Date.parse(now))
+    ) {
+      throw new AgentRagRequestError("now must be an ISO date")
+    }
+    return now
   }
 
   private requireRestoreOwner(ownerId: string | undefined): string {
