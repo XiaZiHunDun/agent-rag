@@ -146,6 +146,19 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 - 空查询返回作用域内最近记录（按 `updatedAt`）；
 - 默认 limit 10，上限 50；传入非整数、小于 1 或大于 50 时抛 `RangeError`，不再 floor/clamp。
 
+**访问计数与重要度重排**（2026-12-22 接入，默认关闭、调用方显式开启）：
+
+- `TextMemoryStore.touchAccess(ids)`：命中记录的 `facts.accessCount` 加 1（缺失置 1），不动 `updatedAt`，
+  未知 id 静默忽略；SQLite 与内存两个后端同语义。
+- `MemoryQuery.trackAccess: true`：`AgentRagClient.recall()` 在返回结果后把这批 id 写回访问计数，
+  形成「召回 → 计数 → 下一次排序」的闭环；不传时召回完全只读。
+- `MemoryQuery.rankBy: "salience"`：先按 `limit × 3` 超取（不超过上限 50），再由
+  `rankHitsBySalience(hits, { now, halfLifeDays, limit })` 用
+  `confidence × 时间衰减 × (1 + 0.05·ln(1+accessCount))` 重排并截回 `limit`；
+  同分保持存储层原顺序。默认 `rankBy: "score"`，即保留纯 BM25 顺序。
+- HTTP `/v1/recall` 与 MCP `memory_recall` **尚未**透出这两个开关（只有嵌入式 SDK 与核心层可用）；
+  需要让远端助手也用上时，先补协议字段与 schema 校验，再改服务端调用。
+
 ### 注入
 
 `AgentRagClient.inject()` 组合三类结果，交给 `buildMemoryContext()`：
