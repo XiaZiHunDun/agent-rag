@@ -94,6 +94,10 @@ export interface MemoryRecord {
   readonly updatedAt: string
   /** IDs this record replaces; the store does not delete them automatically. */
   readonly supersedes?: readonly string[]
+  /** Predecessor version id in a revision chain. */
+  readonly prevId?: string
+  /** Why this record was superseded, e.g. `expired` or `revised:<newId>`. */
+  readonly reason?: string
   /** Stable content hash of title + text + facts. */
   readonly checksum?: string
 }
@@ -117,6 +121,8 @@ export interface MemoryRecordInput {
   readonly createdAt?: string
   readonly updatedAt?: string
   readonly supersedes?: readonly string[]
+  readonly prevId?: string
+  readonly reason?: string
 }
 
 export class MemoryValidationError extends Error {
@@ -282,6 +288,13 @@ export function validateMemoryRecord(value: unknown): readonly string[] {
     }
   }
 
+  if (value["prevId"] !== undefined && !isNonEmptyString(value["prevId"])) {
+    issues.push("prevId must be a non-empty string")
+  }
+  if (value["reason"] !== undefined && !isNonEmptyString(value["reason"])) {
+    issues.push("reason must be a non-empty string")
+  }
+
   if (value["checksum"] !== undefined && !isNonEmptyString(value["checksum"])) {
     issues.push("checksum must be a non-empty string")
   }
@@ -350,6 +363,8 @@ export function createMemoryRecord(input: MemoryRecordInput): MemoryRecord {
     createdAt,
     updatedAt: input.updatedAt ?? createdAt,
     ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes }),
+    ...(input.prevId === undefined ? {} : { prevId: input.prevId }),
+    ...(input.reason === undefined ? {} : { reason: input.reason }),
     checksum: memoryChecksum({ title: input.title.trim(), text: input.text.trim(), facts: input.facts }),
   }
   const issues = validateMemoryRecord(record)

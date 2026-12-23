@@ -20,8 +20,10 @@ import {
   normalizeTags,
   stableMemoryId,
   TagValidationError,
+  validateMemoryRecord,
   type FeedbackQuery,
   type FeedbackStatsQuery,
+  type ForgottenSummary,
   type MemoryFeedback,
   type MemoryFeedbackAction,
   type MemoryFeedbackStats,
@@ -80,6 +82,28 @@ export interface ForgetRequest {
   readonly projectId?: string
 }
 
+export interface ListForgottenRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly limit?: number
+}
+
+export interface RestoreRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly ids: readonly string[]
+}
+
+export interface HistoryRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly id: string
+}
+
+export interface ReviseRequest extends HistoryRequest {
+  readonly patch: Partial<MemoryRecord>
+}
+
 /** One recall/injection feedback event (docs/architecture.md §9). */
 export interface FeedbackWriteRequest {
   readonly ownerId?: string
@@ -125,6 +149,18 @@ export class AgentRagRequestError extends Error {
 
 const VALID_RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)
 const VALID_SENSITIVITIES: ReadonlySet<string> = new Set(["normal", "private", "secret"])
+const REVISION_PATCH_FIELDS: ReadonlySet<string> = new Set([
+  "kind",
+  "title",
+  "text",
+  "facts",
+  "tags",
+  "source",
+  "confidence",
+  "sensitivity",
+  "validFrom",
+  "validTo",
+])
 
 /** Task report items may only use the kinds exposed by the MCP schema. */
 const TASK_ITEM_KINDS = [
@@ -736,6 +772,210 @@ export class AgentRagService {
       await this.store.delete(record.id)
     }
     return matches.length
+  }
+
+  /** List restorable superseded records for one owner (optionally a project). */
+  async listForgotten(
+    request: ListForgottenRequest = {},
+  ): Promise<readonly ForgottenSummary[]> {
+    const ownerId = this.requireRestoreOwner(request.ownerId)
+    const limit = this.validateRestoreLimit(request.limit)
+    const projectId = this.validateOptionalProjectId(request.projectId)
+    if (typeof this.store.listForgotten !== "function") {
+      throw new Error("store does not support listForgotten")
+    }
+
+    if (projectId !== undefined) {
+      return this.store.listForgotten(
+        { scope: "project", ownerId, projectId },
+        limit,
+      )
+    }
+
+    // Without a project filter this is an owner-wide recycle bin. The store's
+    // unscoped listing does not carry ownerId, so check each record before
+    // returning it; apply the limit only after filtering.
+    const summaries = await this.store.listForgotten(undefined, undefined)
+    const forgotten: ForgottenSummary[] = []
+    for (const summary of summaries) {
+      const record = await this.store.get(summary.id)
+      if (record?.ownerId !== ownerId) continue
+      forgotten.push(summary)
+      if (limit !== undefined && forgotten.length >= limit) break
+    }
+    return forgotten
+  }
+
+  /** Restore restorable forgotten records owned by the caller. */
+  async restore(request: RestoreRequest): Promise<readonly string[]> {
+    const ownerId = this.requireRestoreOwner(request.ownerId)
+    const ids = this.validateRestoreIds(request.ids)
+    const projectId = this.validateOptionalProjectId(request.projectId)
+    if (typeof this.store.restore !== "function") {
+      throw new Error("store does not support restore")
+    }
+
+    // store.restore works on global ids, so verify ownership and the optional
+    // project boundary before handing the batch over. Unknown ids remain a
+    // no-op so callers can safely retry a partially restored list.
+    for (const id of ids) {
+      const record = await this.store.get(id)
+      if (record === null) continue
+      if (record.ownerId !== ownerId) {
+        throw new AgentRagRequestError(`id belongs to another owner: ${id}`)
+      }
+      if (
+        projectId !== undefined &&
+        (record.scope !== "project" || record.projectId !== projectId)
+      ) {
+        throw new AgentRagRequestError(
+          `id does not belong to project ${projectId}: ${id}`,
+        )
+      }
+    }
+    return this.store.restore(ids, this.clock())
+  }
+
+  /** Return one record's revision chain, oldest first. */
+  async history(request: HistoryRequest): Promise<readonly MemoryRecord[]> {
+    const fields = requireRequestObject(request, "request")
+    const ownerId = this.requireRestoreOwner(
+      fields["ownerId"] as string | undefined,
+    )
+    const id = this.validateRecordId(fields["id"])
+    const projectId = this.validateOptionalProjectId(
+      fields["projectId"] as string | undefined,
+    )
+    if (typeof this.store.history !== "function") {
+      throw new Error("store does not support history")
+    }
+
+    const record = await this.store.get(id)
+    if (record !== null) {
+      this.assertRecordAccess(record, ownerId, projectId)
+    }
+    return this.store.history(id)
+  }
+
+  /** Create a new revision of one record owned by the caller. */
+  async revise(request: ReviseRequest): Promise<MemoryRecord> {
+    const fields = requireRequestObject(request, "request")
+    const ownerId = this.requireRestoreOwner(
+      fields["ownerId"] as string | undefined,
+    )
+    const id = this.validateRecordId(fields["id"])
+    const projectId = this.validateOptionalProjectId(
+      fields["projectId"] as string | undefined,
+    )
+    const patch = this.validateRevisionPatch(fields["patch"])
+    if (typeof this.store.revise !== "function") {
+      throw new Error("store does not support revise")
+    }
+
+    const record = await this.store.get(id)
+    if (record === null) {
+      throw new AgentRagRequestError(`memory record not found: ${id}`)
+    }
+    this.assertRecordAccess(record, ownerId, projectId)
+    if (record.status === "superseded") {
+      throw new AgentRagRequestError(`cannot revise superseded record: ${id}`)
+    }
+
+    const issues = validateMemoryRecord({ ...record, ...patch })
+    if (issues.length > 0) {
+      throw new AgentRagRequestError(`invalid patch: ${issues.join("; ")}`)
+    }
+    const revision = await this.store.revise(id, patch)
+    if (revision === null) {
+      throw new AgentRagRequestError(`memory record not found: ${id}`)
+    }
+    return revision
+  }
+
+  private validateRecordId(id: unknown): string {
+    if (typeof id !== "string" || id.trim().length === 0) {
+      throw new AgentRagRequestError("id must be a non-empty string")
+    }
+    return id.trim()
+  }
+
+  private validateRevisionPatch(patch: unknown): Partial<MemoryRecord> {
+    const fields = requireRequestObject(patch, "patch")
+    const keys = Object.keys(fields)
+    if (keys.length === 0) {
+      throw new AgentRagRequestError("patch must be a non-empty object")
+    }
+    for (const key of keys) {
+      if (!REVISION_PATCH_FIELDS.has(key)) {
+        throw new AgentRagRequestError(`patch field is not allowed: ${key}`)
+      }
+    }
+    return fields as Partial<MemoryRecord>
+  }
+
+  private assertRecordAccess(
+    record: MemoryRecord,
+    ownerId: string,
+    projectId: string | undefined,
+  ): void {
+    if (record.ownerId !== ownerId) {
+      throw new AgentRagRequestError(`id belongs to another owner: ${record.id}`)
+    }
+    if (
+      projectId !== undefined &&
+      (record.scope !== "project" || record.projectId !== projectId)
+    ) {
+      throw new AgentRagRequestError(
+        `id does not belong to project ${projectId}: ${record.id}`,
+      )
+    }
+  }
+
+  private validateRestoreLimit(limit: number | undefined): number | undefined {
+    if (limit === undefined) return undefined
+    if (
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_MEMORY_LIMIT
+    ) {
+      throw new AgentRagRequestError(
+        `limit must be an integer between 1 and ${MAX_MEMORY_LIMIT}`,
+      )
+    }
+    return limit
+  }
+
+  private validateOptionalProjectId(
+    projectId: string | undefined,
+  ): string | undefined {
+    if (projectId === undefined) return undefined
+    if (typeof projectId !== "string" || projectId.trim().length === 0) {
+      throw new AgentRagRequestError("projectId must be a non-empty string")
+    }
+    return projectId
+  }
+
+  private validateRestoreIds(ids: readonly string[]): readonly string[] {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new AgentRagRequestError("ids must be a non-empty array of strings")
+    }
+    const normalized: string[] = []
+    for (const id of ids) {
+      if (typeof id !== "string" || id.trim().length === 0) {
+        throw new AgentRagRequestError("ids must be a non-empty array of strings")
+      }
+      normalized.push(id.trim())
+    }
+    return normalized
+  }
+
+  private requireRestoreOwner(ownerId: string | undefined): string {
+    const resolved = this.requireOwner(ownerId)
+    if (resolved.trim().length === 0) {
+      throw new AgentRagRequestError("ownerId is required")
+    }
+    return resolved
   }
 
   async recordFeedback(

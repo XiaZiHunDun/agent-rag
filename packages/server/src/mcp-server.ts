@@ -6,6 +6,7 @@ import {
   MEMORY_FEEDBACK_SURFACES,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
+  type ForgottenSummary,
   type MemoryFacts,
   type MemoryHit,
   type MemoryRecord,
@@ -24,7 +25,13 @@ import type {
   SessionReportInput,
   TaskReportInput,
 } from "@agent-rag/client"
-import type { FeedbackWriteRequest } from "./service.ts"
+import type {
+  FeedbackWriteRequest,
+  HistoryRequest,
+  ListForgottenRequest,
+  RestoreRequest,
+  ReviseRequest,
+} from "./service.ts"
 
 type OwnerScoped<T> = Omit<T, "ownerId"> & { readonly ownerId?: string }
 
@@ -44,6 +51,12 @@ export interface McpMemoryBackend {
   recordFeedback(
     request: FeedbackWriteRequest,
   ): Promise<{ readonly accepted: number; readonly duplicates: number }>
+  listForgotten?(
+    request: ListForgottenRequest,
+  ): Promise<readonly ForgottenSummary[]>
+  restore?(request: RestoreRequest): Promise<readonly string[]>
+  history?(request: HistoryRequest): Promise<readonly MemoryRecord[]>
+  revise?(request: ReviseRequest): Promise<MemoryRecord>
 }
 
 export interface McpServerOptions {
@@ -111,6 +124,62 @@ const feedbackOutputSchema = {
   accepted: z.number().int(),
   duplicates: z.number().int(),
 }
+const forgottenOutputSchema = {
+  forgotten: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      reason: z.string(),
+    }),
+  ),
+}
+const restoreOutputSchema = {
+  restored: z.array(z.string()),
+}
+const memoryRecordOutputSchema = z.object({
+  id: z.string(),
+  schemaVersion: z.number().int(),
+  scope: z.enum(["user", "project"]),
+  ownerId: z.string(),
+  projectId: z.string().optional(),
+  kind: z.string(),
+  title: z.string(),
+  text: z.string(),
+  facts: z.record(factValue).optional(),
+  tags: z.array(z.string()).optional(),
+  source: sourceOutputSchema,
+  confidence: z.number(),
+  sensitivity: z.string(),
+  status: z.string().optional(),
+  validFrom: z.string().optional(),
+  validTo: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  supersedes: z.array(z.string()).optional(),
+  prevId: z.string().optional(),
+  reason: z.string().optional(),
+  checksum: z.string().optional(),
+})
+const historyOutputSchema = {
+  history: z.array(memoryRecordOutputSchema),
+}
+const reviseOutputSchema = {
+  record: memoryRecordOutputSchema,
+}
+const revisionPatchSchema = z
+  .object({
+    kind: memoryKindSchema.optional(),
+    title: z.string().optional(),
+    text: z.string().optional(),
+    facts: z.record(factValue).optional(),
+    tags: z.array(z.string()).optional(),
+    source: sourceOutputSchema.optional(),
+    confidence: z.number().min(0).max(1).optional(),
+    sensitivity: memorySensitivitySchema.optional(),
+    validFrom: z.string().optional(),
+    validTo: z.string().optional(),
+  })
+  .strict()
 
 function textResult(value: unknown): { content: { type: "text"; text: string }[] } {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
@@ -589,6 +658,147 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.byKind === true ? { byKind: stats.byKind ?? {} } : {}),
         ...(args.bySource === true ? { bySource: stats.bySource ?? {} } : {}),
       }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
+    },
+  )
+
+  server.registerTool(
+    "memory_list_forgotten",
+    {
+      title: "List forgotten memory",
+      description:
+        "List restorable forgotten (superseded) records for the configured owner. Optionally filter by project or limit the count.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      outputSchema: forgottenOutputSchema,
+      inputSchema: {
+        projectId: z.string().optional().describe("Project id; omit to include all scopes"),
+        limit: z.number().int().positive().max(50).optional().describe("Maximum records to return"),
+      },
+    },
+    async (args) => {
+      if (typeof service.listForgotten !== "function") {
+        throw new Error("memory backend does not support listForgotten")
+      }
+      const forgotten = await service.listForgotten({
+        ownerId: requireOwner(),
+        ...(args.projectId === undefined ? {} : { projectId: args.projectId }),
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+      })
+      const payload = { forgotten }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
+    },
+  )
+
+  server.registerTool(
+    "memory_restore",
+    {
+      title: "Restore forgotten memory",
+      description:
+        "Restore forgotten records by id for the configured owner. Unknown or non-restorable ids are skipped.",
+      annotations: { idempotentHint: true, openWorldHint: false },
+      outputSchema: restoreOutputSchema,
+      inputSchema: {
+        ids: z
+          .array(z.string())
+          .min(1)
+          .describe("Record ids previously returned by memory_list_forgotten"),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional project boundary for the restore"),
+      },
+    },
+    async (args) => {
+      if (typeof service.restore !== "function") {
+        throw new Error("memory backend does not support restore")
+      }
+      const restored = await service.restore({
+        ownerId: requireOwner(),
+        ids: args.ids,
+        ...(args.projectId === undefined ? {} : { projectId: args.projectId }),
+      })
+      const payload = { restored }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
+    },
+  )
+
+  server.registerTool(
+    "memory_history",
+    {
+      title: "Read memory revision history",
+      description:
+        "Return the revision chain for one record owned by the configured owner, oldest first.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      outputSchema: historyOutputSchema,
+      inputSchema: {
+        id: z.string().min(1).describe("Id of any version in the revision chain"),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional project boundary for the lookup"),
+      },
+    },
+    async (args) => {
+      if (typeof service.history !== "function") {
+        throw new Error("memory backend does not support history")
+      }
+      const history = await service.history({
+        ownerId: requireOwner(),
+        id: args.id,
+        ...(args.projectId === undefined ? {} : { projectId: args.projectId }),
+      })
+      const payload = { history }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      }
+    },
+  )
+
+  server.registerTool(
+    "memory_revise",
+    {
+      title: "Revise memory",
+      description:
+        "Create a new revision of one record owned by the configured owner; the previous version is preserved in history.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      outputSchema: reviseOutputSchema,
+      inputSchema: {
+        id: z.string().min(1).describe("Id of the record version to revise"),
+        patch: revisionPatchSchema.describe(
+          "Mutable fields to change; owner, scope, status and ids are immutable",
+        ),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Optional project boundary for the revision"),
+      },
+    },
+    async (args) => {
+      if (typeof service.revise !== "function") {
+        throw new Error("memory backend does not support revise")
+      }
+      const record = await service.revise({
+        ownerId: requireOwner(),
+        id: args.id,
+        patch: args.patch as Partial<MemoryRecord>,
+        ...(args.projectId === undefined ? {} : { projectId: args.projectId }),
+      })
+      const payload = { record }
       return {
         content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
         structuredContent: payload,

@@ -12,6 +12,7 @@ import type {
   FeedbackQuery,
   FeedbackStatsQuery,
   ForgottenFact,
+  ForgottenSummary,
   MarkExpiredOptions,
   MemoryFeedback,
   MemoryFeedbackStats,
@@ -20,6 +21,7 @@ import type {
   MemoryRecord,
   MemoryScopeRef,
   MemoryStoreStats,
+  RestoreTime,
   TextMemoryStore,
 } from "@agent-rag/core"
 import {
@@ -196,6 +198,43 @@ export class JsonTextStore implements TextMemoryStore {
       const forgotten = await this.inner.markExpired(input, ttlDaysArg)
       if (forgotten.length > 0) await this.commit()
       return forgotten
+    })
+  }
+
+  async listForgotten(
+    scope?: MemoryScopeRef,
+    limit?: number,
+  ): Promise<readonly ForgottenSummary[]> {
+    await this.ensureFresh()
+    return this.inner.listForgotten(scope, limit)
+  }
+
+  async restore(
+    ids: readonly string[],
+    now?: RestoreTime,
+  ): Promise<readonly string[]> {
+    return this.withLock(async () => {
+      await this.reloadFromDisk()
+      const restored = await this.inner.restore(ids, now)
+      if (restored.length > 0) await this.commit()
+      return restored
+    })
+  }
+
+  async history(id: string): Promise<readonly MemoryRecord[]> {
+    await this.ensureFresh()
+    return this.inner.history(id)
+  }
+
+  async revise(
+    id: string,
+    patch: Partial<MemoryRecord>,
+  ): Promise<MemoryRecord | null> {
+    return this.withLock(async () => {
+      await this.reloadFromDisk()
+      const revised = await this.inner.revise(id, patch)
+      if (revised !== null) await this.commit()
+      return revised
     })
   }
 

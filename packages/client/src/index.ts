@@ -20,4 +20,8 @@ export {
   type AgentRagHealth,
   type AgentRagHttpClientOptions,
   type AgentRagHttpForgetRequest,
+  type AgentRagHttpHistoryRequest,
+  type AgentRagHttpListForgottenRequest,
+  type AgentRagHttpRestoreRequest,
+  type AgentRagHttpReviseRequest,
 } from "./http-client.ts"

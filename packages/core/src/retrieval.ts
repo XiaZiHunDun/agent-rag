@@ -1,5 +1,6 @@
 import type { MemoryKind, MemoryRecord } from "./memory-record.ts"
 import type { ForgottenFact } from "./forget.ts"
+import type { ForgottenSummary, RestoreTime } from "./restore.ts"
 import type { MemoryScopeRef } from "./scope.ts"
 import type {
   FeedbackQuery,
@@ -134,6 +135,39 @@ export interface TextMemoryStore {
   /** Newest first. Deleting a record also deletes its feedback rows. */
   listFeedback(query: FeedbackQuery): Promise<readonly MemoryFeedback[]>
   feedbackStats(query: FeedbackStatsQuery): Promise<MemoryFeedbackStats>
+  /**
+   * List records in the recycle bin (superseded records that can be restored),
+   * optionally restricted to one scope and capped by `limit`.
+   */
+  listForgotten?(
+    scope?: MemoryScopeRef,
+    limit?: number,
+  ): Promise<readonly ForgottenSummary[]>
+  /**
+   * Restore superseded records by id: set status back to `"confirmed"` and
+   * refresh `updatedAt` to `now` (defaults to the current time). Unknown ids
+   * are skipped. Returns the ids that were actually restored.
+   */
+  restore?(
+    ids: readonly string[],
+    now?: RestoreTime,
+  ): Promise<readonly string[]>
+  /**
+   * Return the revision chain ending at `id`, oldest first. Follows the
+   * `prevId` links created by `revise` (and `supersedes` metadata persisted on
+   * each newer version). Unknown ids return an empty list.
+   */
+  history?(id: string): Promise<readonly MemoryRecord[]>
+  /**
+   * Create a new revision of record `id` with `patch`: mark the previous
+   * version `superseded` with `reason: "revised:<newId>"`, persist the new
+   * version with `prevId`/`supersedes` pointing at the previous version, and
+   * return it. Unknown ids are a no-op and return `null`.
+   */
+  revise?(
+    id: string,
+    patch: Partial<MemoryRecord>,
+  ): Promise<MemoryRecord | null>
 }
 
 /** Resolve the recall limit, rejecting invalid values instead of clamping. */

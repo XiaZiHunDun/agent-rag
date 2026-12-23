@@ -2,8 +2,11 @@ import {
   FeedbackValidationError,
   MemoryValidationError,
   feedbackMatchesQuery,
+  history as historyRecords,
   isExpired,
+  listForgotten as listForgottenRecords,
   recordMatchesScope,
+  restoreRecords,
   resolveFeedbackLimit,
   resolveLimit,
   scopeKey,
@@ -17,6 +20,7 @@ import type {
   FeedbackQuery,
   FeedbackStatsQuery,
   ForgottenFact,
+  ForgottenSummary,
   MarkExpiredOptions,
   MemoryFeedback,
   MemoryFeedbackStats,
@@ -25,6 +29,7 @@ import type {
   MemoryRecord,
   MemoryScopeRef,
   MemoryStoreStats,
+  RestoreTime,
   TextMemoryStore,
 } from "@agent-rag/core"
 import { prepareRecordForUpsert } from "./fact-upsert.ts"
@@ -32,6 +37,7 @@ import {
   consolidateRecordsSafely,
   logFactConsolidationError,
 } from "./fact-consolidation.ts"
+import { applyRevision } from "./revision-records.ts"
 import { TextIndex, factValuesText } from "./text-index.ts"
 import {
   expiredChanges,
@@ -224,6 +230,52 @@ export class InMemoryTextStore implements TextMemoryStore {
     const { changed, forgotten } = expiredChanges(records, now, ttlDays)
     for (const record of changed) this.storeSync(record)
     return forgotten
+  }
+
+  async listForgotten(
+    scope?: MemoryScopeRef,
+    limit?: number,
+  ): Promise<readonly ForgottenSummary[]> {
+    if (scope !== undefined) {
+      const issues = validateScopeRef(scope)
+      if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    }
+    const records =
+      scope === undefined
+        ? this.snapshot()
+        : this.snapshot().filter((record) => recordMatchesScope(record, scope))
+    return listForgottenRecords(
+      records,
+      limit === undefined ? {} : { limit },
+    )
+  }
+
+  async restore(
+    ids: readonly string[],
+    now: RestoreTime = new Date().toISOString(),
+  ): Promise<readonly string[]> {
+    const { records, restored } = restoreRecords(this.snapshot(), ids, now)
+    if (restored.length === 0) return restored
+    const restoredIds = new Set(restored)
+    for (const record of records) {
+      if (restoredIds.has(record.id)) this.storeSync(record)
+    }
+    return restored
+  }
+
+  async history(id: string): Promise<readonly MemoryRecord[]> {
+    return historyRecords(this.snapshot(), id)
+  }
+
+  async revise(
+    id: string,
+    patch: Partial<MemoryRecord>,
+  ): Promise<MemoryRecord | null> {
+    const applied = applyRevision(this.snapshot(), id, patch)
+    if (applied === null) return null
+    this.storeSync(applied.superseded)
+    this.storeSync(applied.revision)
+    return applied.revision
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {

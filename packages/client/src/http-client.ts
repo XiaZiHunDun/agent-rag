@@ -1,4 +1,5 @@
 import type {
+  ForgottenSummary,
   MemoryFeedbackAction,
   MemoryFeedbackSurface,
   MemoryHit,
@@ -60,6 +61,28 @@ export interface AgentRagHttpForgetRequest {
   readonly projectId?: string
   readonly id?: string
   readonly source?: string
+}
+
+export interface AgentRagHttpListForgottenRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly limit?: number
+}
+
+export interface AgentRagHttpRestoreRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly ids: readonly string[]
+}
+
+export interface AgentRagHttpHistoryRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly id: string
+}
+
+export interface AgentRagHttpReviseRequest extends AgentRagHttpHistoryRequest {
+  readonly patch: Partial<MemoryRecord>
 }
 
 type OwnerScoped<T> = Omit<T, "ownerId"> & { readonly ownerId?: string }
@@ -192,6 +215,51 @@ export class AgentRagHttpClient {
       : { ...this.withOwner(request), confirm: true }
     const result = await this.call<{ deleted: number }>("POST", "/v1/forget", body)
     return result.deleted
+  }
+
+  async listForgotten(
+    request: AgentRagHttpListForgottenRequest = {},
+  ): Promise<readonly ForgottenSummary[]> {
+    const ownerId = request.ownerId ?? this.defaultOwnerId
+    if (!ownerId) throw new Error("ownerId is required (pass it per call or in the constructor)")
+    const params = new URLSearchParams({ ownerId })
+    if (request.projectId !== undefined) params.set("projectId", request.projectId)
+    if (request.limit !== undefined) params.set("limit", String(request.limit))
+    const result = await this.call<{ forgotten: readonly ForgottenSummary[] }>(
+      "GET",
+      `/v1/forgotten?${params.toString()}`,
+    )
+    return result.forgotten
+  }
+
+  async restore(request: AgentRagHttpRestoreRequest): Promise<readonly string[]> {
+    const result = await this.call<{ restored: readonly string[] }>(
+      "POST",
+      "/v1/restore",
+      this.withOwner(request),
+    )
+    return result.restored
+  }
+
+  async history(request: AgentRagHttpHistoryRequest): Promise<readonly MemoryRecord[]> {
+    const ownerId = request.ownerId ?? this.defaultOwnerId
+    if (!ownerId) throw new Error("ownerId is required (pass it per call or in the constructor)")
+    const params = new URLSearchParams({ ownerId, id: request.id })
+    if (request.projectId !== undefined) params.set("projectId", request.projectId)
+    const result = await this.call<{ history: readonly MemoryRecord[] }>(
+      "GET",
+      `/v1/history?${params.toString()}`,
+    )
+    return result.history
+  }
+
+  async revise(request: AgentRagHttpReviseRequest): Promise<MemoryRecord> {
+    const result = await this.call<{ record: MemoryRecord }>(
+      "POST",
+      "/v1/revise",
+      this.withOwner(request),
+    )
+    return result.record
   }
 
   private withOwner<T extends { readonly ownerId?: string }>(

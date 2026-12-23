@@ -3,8 +3,11 @@ import { dirname } from "node:path"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
 import {
   FeedbackValidationError,
+  history as historyRecords,
+  listForgotten as listForgottenRecords,
   resolveFeedbackLimit,
   resolveLimit,
+  restoreRecords,
   scopeKey,
   validateMemoryFeedback,
   validateScopeRef,
@@ -12,6 +15,7 @@ import {
   type FeedbackQuery,
   type FeedbackStatsQuery,
   type ForgottenFact,
+  type ForgottenSummary,
   type MarkExpiredOptions,
   type MemoryFeedback,
   type MemoryFeedbackStats,
@@ -20,6 +24,7 @@ import {
   type MemoryRecord,
   type MemoryScopeRef,
   type MemoryStoreStats,
+  type RestoreTime,
   type TextMemoryStore,
 } from "@agent-rag/core"
 import { prepareRecordForUpsert } from "./fact-upsert.ts"
@@ -27,6 +32,7 @@ import {
   consolidateRecordsSafely,
   logFactConsolidationError,
 } from "./fact-consolidation.ts"
+import { applyRevision } from "./revision-records.ts"
 import { factValuesText, tokenize } from "./text-index.ts"
 import {
   expiredChanges,
@@ -54,6 +60,8 @@ interface MemoryRow {
   readonly created_at: string
   readonly updated_at: string
   readonly supersedes_json: string | null
+  readonly prev_id: string | null
+  readonly reason: string | null
   readonly checksum: string | null
   readonly rank?: number
 }
@@ -146,6 +154,8 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(supersedes === undefined ? {} : { supersedes }),
+    ...(row.prev_id === null || row.prev_id === undefined ? {} : { prevId: row.prev_id }),
+    ...(row.reason === null || row.reason === undefined ? {} : { reason: row.reason }),
     ...(row.checksum === null ? {} : { checksum: row.checksum }),
   }
 }
@@ -240,6 +250,8 @@ export class SqliteTextStore implements TextMemoryStore {
         updated_at TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         supersedes_json TEXT,
+        prev_id TEXT,
+        reason TEXT,
         checksum TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_memory_scope
@@ -285,6 +297,12 @@ export class SqliteTextStore implements TextMemoryStore {
       this.db.exec(
         "ALTER TABLE memory_records ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'",
       )
+    }
+    if (!columns.some((column) => column.name === "prev_id")) {
+      this.db.exec("ALTER TABLE memory_records ADD COLUMN prev_id TEXT")
+    }
+    if (!columns.some((column) => column.name === "reason")) {
+      this.db.exec("ALTER TABLE memory_records ADD COLUMN reason TEXT")
     }
   }
 
@@ -364,8 +382,8 @@ export class SqliteTextStore implements TextMemoryStore {
            id, scope, owner_id, project_id, kind, title, text, facts_json,
            tags_json, source_json, confidence, sensitivity, status, valid_from, valid_to,
            valid_from_ms, valid_to_ms, created_at, updated_at, updated_at_ms,
-           supersedes_json, checksum
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           supersedes_json, prev_id, reason, checksum
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            scope = excluded.scope,
            owner_id = excluded.owner_id,
@@ -387,6 +405,8 @@ export class SqliteTextStore implements TextMemoryStore {
            updated_at = excluded.updated_at,
            updated_at_ms = excluded.updated_at_ms,
            supersedes_json = excluded.supersedes_json,
+           prev_id = excluded.prev_id,
+           reason = excluded.reason,
            checksum = excluded.checksum`,
       )
       .run(
@@ -411,6 +431,8 @@ export class SqliteTextStore implements TextMemoryStore {
         record.updatedAt,
         updatedAtMs,
         supersedes,
+        record.prevId ?? null,
+        record.reason ?? null,
         record.checksum ?? null,
       )
 
@@ -596,6 +618,73 @@ export class SqliteTextStore implements TextMemoryStore {
       })
     }
     return forgotten
+  }
+
+  async listForgotten(
+    scope?: MemoryScopeRef,
+    limit?: number,
+  ): Promise<readonly ForgottenSummary[]> {
+    if (scope !== undefined) {
+      const issues = validateScopeRef(scope)
+      if (issues.length > 0) throw new Error(`invalid scope: ${issues.join("; ")}`)
+    }
+    const rows = (
+      scope === undefined
+        ? this.statement("SELECT * FROM memory_records ORDER BY id ASC").all()
+        : this.statement(
+            "SELECT * FROM memory_records WHERE scope = ? AND owner_id = ? AND project_id = ? ORDER BY id ASC",
+          ).all(scope.scope, scope.ownerId, scope.projectId ?? "")
+    ) as unknown as readonly MemoryRow[]
+    return listForgottenRecords(
+      rows.map(rowToRecord),
+      limit === undefined ? {} : { limit },
+    )
+  }
+
+  async restore(
+    ids: readonly string[],
+    now: RestoreTime = new Date().toISOString(),
+  ): Promise<readonly string[]> {
+    if (ids.length === 0) return []
+    return this.transaction(() => {
+      const rows = this.statement(
+        "SELECT * FROM memory_records ORDER BY id ASC",
+      ).all() as unknown as readonly MemoryRow[]
+      const { records, restored } = restoreRecords(rows.map(rowToRecord), ids, now)
+      if (restored.length === 0) return restored
+      const restoredIds = new Set(restored)
+      for (const record of records) {
+        if (restoredIds.has(record.id)) this.writeRecord(record)
+      }
+      return restored
+    })
+  }
+
+  async history(id: string): Promise<readonly MemoryRecord[]> {
+    const rows = this.db
+      .prepare("SELECT * FROM memory_records ORDER BY id ASC")
+      .all() as unknown as readonly MemoryRow[]
+    return historyRecords(rows.map(rowToRecord), id)
+  }
+
+  async revise(
+    id: string,
+    patch: Partial<MemoryRecord>,
+  ): Promise<MemoryRecord | null> {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare("SELECT * FROM memory_records WHERE id = ?")
+        .get(id) as unknown as MemoryRow | undefined
+      if (row === undefined) return null
+      const rows = this.db
+        .prepare("SELECT * FROM memory_records ORDER BY id ASC")
+        .all() as unknown as readonly MemoryRow[]
+      const applied = applyRevision(rows.map(rowToRecord), id, patch)
+      if (applied === null) return null
+      this.writeRecord(applied.superseded)
+      this.writeRecord(applied.revision)
+      return applied.revision
+    })
   }
 
   async listAll(): Promise<readonly MemoryRecord[]> {

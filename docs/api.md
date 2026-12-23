@@ -300,6 +300,43 @@ item 写入 `" release "` 后可用 `recall --tag release` 命中。
 { "deleted": 3 }
 ```
 
+### GET /v1/forgotten
+
+列出当前 owner 可恢复的遗忘（`superseded`）记录摘要。查询参数支持
+`ownerId`（与部署 owner 不一致时返回 403）、`projectId`（仅列指定项目；
+省略时列出该 owner 所有 scope）与 `limit`（1..50 的整数，超出或非法返回 400）。
+返回 `{ "forgotten": [{ "id", "title", "reason" }] }`，不包含因 `revised:`
+而被替代的记录。
+
+### POST /v1/restore
+
+恢复遗忘记录，请求体为 `{ "ownerId"?: "…", "projectId"?: "…", "ids": ["mem_…"] }`。
+`ids` 必须是非空字符串数组，元素 trim 后不能为空；省略 `projectId` 时按 owner
+范围校验，传入时记录必须属于该 project。恢复前会校验每条已知记录的所有权与
+project 边界，跨 owner 或跨 project 返回 400 且不执行恢复；未知或不可恢复的 id
+跳过。成功返回 `{ "restored": ["mem_…"] }`，恢复后的记录状态为 `confirmed`。
+SDK 提供对应的 `AgentRagHttpClient.listForgotten` 与 `restore`。
+
+### GET /v1/history
+
+按记录 id 返回完整修订链，查询参数为 `id`（必填）与可选的 `ownerId`、
+`projectId`。返回 `{ "history": [MemoryRecord, ...] }`，按从旧到新排序，最多
+100 条；未知 id 返回空数组。`ownerId` 与部署 owner 不一致时返回 403；记录属于
+其他 owner 或 `projectId` 不匹配时返回 400。
+
+### POST /v1/revise
+
+修订一条记录并保留旧版本，请求体为
+`{ "ownerId"?: "…", "projectId"?: "…", "id": "mem_…", "patch": { ... } }`。
+`patch` 必须是非空对象，只接受可变字段：`kind`、`title`、`text`、`facts`、
+`tags`、`source`、`confidence`、`sensitivity`、`validFrom`、`validTo`；不可修改
+`id`、`ownerId`、`scope`、`projectId`、`status`、`checksum`、`supersedes`、
+`prevId`、`reason`、`createdAt`、`updatedAt` 等元数据。非法或空 patch、未知 id、
+跨 owner/project 返回 400；修订已 `superseded` 的记录返回 400。成功返回
+`{ "record": MemoryRecord }`：新记录分配新 id，设置 `prevId` 与 `supersedes`，
+旧版本状态变为 `superseded` 且 `reason` 为 `revised:<newId>`。SDK 提供对应的
+`AgentRagHttpClient.history` 与 `revise`。
+
 ### GET /v1/stats
 
 默认只返回 `total` 与 `byScope`：
@@ -440,9 +477,11 @@ MCP 有两种传输，暴露同一组工具与同一份记忆：
   远程模式不需要在助手侧安装 Node，云端/多助手可直接连一个共享服务。
 
 `--project <path>` 可设置默认项目；远程 MCP 的默认项目来自 `serve --project`。
-工具声明了 MCP `annotations`（`memory_context` / `memory_recall` / `memory_stats`
-为 `readOnlyHint: true`，`memory_feedback` 为 `idempotentHint: true`），
-`memory_context` / `memory_recall` / `memory_feedback` / `memory_stats`
+工具声明了 MCP `annotations`（`memory_context` / `memory_recall` / `memory_stats` /
+`memory_list_forgotten` / `memory_history` 为 `readOnlyHint: true`，
+`memory_feedback` / `memory_restore` 为 `idempotentHint: true`），
+`memory_context` / `memory_recall` / `memory_feedback` / `memory_stats` /
+`memory_list_forgotten` / `memory_restore` / `memory_history` / `memory_revise`
 同时返回 `structuredContent`，便于强类型客户端直接消费。
 
 | 工具 | 参数 | 返回 |
@@ -455,6 +494,10 @@ MCP 有两种传输，暴露同一组工具与同一份记忆：
 | `project_resolve` | `remoteUrl?`, `localPath?`, `name?` | `ProjectIdentity` |
 | `memory_feedback` | `recordId`, `action`, `surface?`（默认 `recall`）, `query?`, `reason?`, `occurredAt?` | `{ accepted, duplicates }` |
 | `memory_stats` | `byKind?`, `bySource?` | 默认 `{ total, byScope }`；对应参数为 `true` 时追加 `byKind` / `bySource` |
+| `memory_list_forgotten` | `projectId?`, `limit?` | `{ forgotten: [{ id, title, reason }] }`；`limit` 为 1..50 |
+| `memory_restore` | `ids`, `projectId?` | `{ restored: string[] }`；跨 owner/project 的已知 id 报错，未知 id 跳过 |
+| `memory_history` | `id`, `projectId?` | `{ history: MemoryRecord[] }`；按从旧到新返回修订链，未知 id 返回空数组 |
+| `memory_revise` | `id`, `patch`, `projectId?` | `{ record: MemoryRecord }`；`patch` 只接受可变字段，旧版本保留为 `superseded` |
 
 `memory_stats` 与 CLI `stats` 对齐：默认只返回 `total` 与 `byScope`；只有
 `byKind` / `bySource` 显式为 `true` 时才追加对应分组，显式 `false` 或省略均

@@ -4,13 +4,18 @@ export interface HistoryFact {
   readonly [key: string]: unknown
 }
 
+interface HistoryNode {
+  readonly id: string
+  readonly prevId?: string
+}
+
 /**
  * Return the full revision chain ending at `id`, ordered from the oldest
  * version to the newest. Unknown ids yield an empty list. Traversal stops
  * when a predecessor is missing or a cycle is detected, and never walks
  * more than 100 links.
  */
-export function history<F extends HistoryFact>(
+export function history<F extends HistoryNode>(
   facts: readonly F[],
   id: string,
 ): F[] {

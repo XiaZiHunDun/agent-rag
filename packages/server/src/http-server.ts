@@ -7,6 +7,7 @@ import {
   MemoryValidationError,
   ProjectIdentityError,
   type MemoryFacts,
+  type MemoryRecord,
   type MemoryFeedbackAction,
   type MemoryFeedbackSurface,
   type ProjectLocator,
@@ -406,6 +407,35 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           sendJson(response, 200, stats)
           return
         }
+        if (request.method === "GET" && path === "/v1/forgotten") {
+          const requestedOwner = queryString(url.searchParams, "ownerId")
+          assertOwner(requestedOwner, ownerId)
+          const resolvedOwner = requestedOwner ?? ownerId
+          const projectId = queryString(url.searchParams, "projectId")
+          const limit = queryLimit(url.searchParams)
+          const forgotten = await service.listForgotten({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(limit === undefined ? {} : { limit }),
+          })
+          sendJson(response, 200, { forgotten })
+          return
+        }
+        if (request.method === "GET" && path === "/v1/history") {
+          const requestedOwner = queryString(url.searchParams, "ownerId")
+          assertOwner(requestedOwner, ownerId)
+          const resolvedOwner = requestedOwner ?? ownerId
+          const id = queryString(url.searchParams, "id")
+          if (id === undefined) throw new HttpError(400, "id is required")
+          const projectId = queryString(url.searchParams, "projectId")
+          const history = await service.history({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            id,
+          })
+          sendJson(response, 200, { history })
+          return
+        }
         if (request.method === "GET" && path === "/v1/projects") {
           sendJson(response, 200, { projects: await service.listProjects() })
           return
@@ -617,6 +647,38 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "POST" && path === "/v1/restore") {
+          const requestedOwner = optionalString(body, "ownerId")
+          const resolvedOwner = requestedOwner ?? ownerId
+          const projectId = optionalString(body, "projectId")
+          const ids = optionalStringArray(body, "ids")
+          if (ids === undefined) throw new HttpError(400, "ids is required")
+          const restored = await service.restore({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            ids,
+          })
+          sendJson(response, 200, { restored })
+          return
+        }
+
+        if (request.method === "POST" && path === "/v1/revise") {
+          const requestedOwner = optionalString(body, "ownerId")
+          const resolvedOwner = requestedOwner ?? ownerId
+          const projectId = optionalString(body, "projectId")
+          const id = requiredString(body, "id")
+          const patch = optionalObject<Partial<MemoryRecord>>(body, "patch")
+          if (patch === undefined) throw new HttpError(400, "patch is required")
+          const record = await service.revise({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(projectId === undefined ? {} : { projectId }),
+            id,
+            patch,
+          })
+          sendJson(response, 200, { record })
+          return
+        }
+
         if (request.method === "POST" && path === "/v1/forget") {
           if (optionalBoolean(body, "confirm") !== true) {
             throw new HttpError(400, "confirm must be true")
@@ -663,6 +725,10 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/feedback" ||
           path === "/v1/feedback/stats" ||
           path === "/v1/forget" ||
+          path === "/v1/forgotten" ||
+          path === "/v1/restore" ||
+          path === "/v1/history" ||
+          path === "/v1/revise" ||
           path === "/v1/projects/resolve"
         ) {
           sendJson(response, 405, { error: "method not allowed" })

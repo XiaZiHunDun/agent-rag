@@ -2,6 +2,8 @@ export { AgentRagService, AgentRagRequestError } from "./service.ts"
 export type {
   AgentRagServiceOptions,
   ForgetRequest,
+  ListForgottenRequest,
+  RestoreRequest,
   ServiceInjectionRequest,
   SessionReportRequest,
   TaskReportRequest,

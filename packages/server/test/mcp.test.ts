@@ -51,10 +51,14 @@ test("mcp server exposes memory tools and shares the service state", async () =>
     assert.deepEqual(names, [
       "memory_context",
       "memory_feedback",
+      "memory_history",
+      "memory_list_forgotten",
       "memory_recall",
       "memory_remember",
       "memory_report_session",
       "memory_report_task",
+      "memory_restore",
+      "memory_revise",
       "memory_stats",
       "project_resolve",
     ])
