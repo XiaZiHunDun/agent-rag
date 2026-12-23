@@ -700,10 +700,12 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           const resolvedOwner = requestedOwner ?? ownerId
           const projectId = optionalString(body, "projectId")
           const maxChars = optionalNumber(body, "maxChars")
+          const apply = optionalBoolean(body, "apply")
           const result = await service.compact({
             ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
             ...(projectId === undefined ? {} : { projectId }),
             ...(maxChars === undefined ? {} : { maxChars }),
+            ...(apply === undefined ? {} : { apply }),
           })
           sendJson(response, 200, result)
           return

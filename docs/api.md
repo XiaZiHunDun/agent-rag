@@ -331,15 +331,19 @@ SDK 提供对应的 `AgentRagHttpClient.listForgotten`、`markExpired` 与 `rest
 
 ### POST /v1/compact
 
-只读地把当前 owner 指定作用域内的 active 记录事实压缩为摘要，不修改或删除任何原记录。
-请求体为 `{ "ownerId"?: "…", "projectId"?: "…", "maxChars"?: 2500 }`：传 `projectId`
-时读取该 project scope，省略时读取 user scope；`maxChars` 可选，必须是整数且 `>= 0`，
-省略时使用默认值 `2500`。仅 `confirmed` 或未设置 `status` 的记录参与压缩，
+把当前 owner 指定作用域内的 active 记录事实压缩为摘要；默认只读，不修改或删除
+任何原记录。请求体为 `{ "ownerId"?: "…", "projectId"?: "…", "maxChars"?: 2500,
+"apply"?: false }`：传 `projectId` 时读取该 project scope，省略时读取 user scope；
+`maxChars` 可选，必须是整数且 `>= 0`，省略时使用默认值 `2500`；`apply` 可选，必须是
+布尔值，省略时为 `false`。仅 `confirmed` 或未设置 `status` 的记录参与压缩，
 `candidate` 与 `superseded` 记录会被忽略。成功返回
-`{ "summary": "…", "total": 2, "kept": 1, "dropped": 1 }`：`total` 是 active 事实总数，
-`kept` / `dropped` 分别是被保留与被预算裁剪的事实数；`summary` 用 `; ` 连接保留的
-`<subject> <predicate> <value>`，`maxChars` 为 0 时摘要为空字符串。非法 `maxChars`
-返回 400。
+`{ "summary": "…", "total": 2, "kept": 1, "dropped": 1, "applied": false,
+"supersededIds": [] }`：`total` 是 active 事实总数，`kept` / `dropped` 分别是被保留与
+被预算裁剪的事实数；`summary` 用 `; ` 连接保留的 `<subject> <predicate> <value>`，
+`maxChars` 为 0 时摘要为空字符串。当 `apply` 为 `true` 时，事实全被裁剪的源记录会被
+标记为 `superseded`（不写入 `revised:` 原因，因此可通过 `GET /v1/forgotten` 与
+`POST /v1/restore` 恢复），其 id 按源记录顺序列在 `supersededIds` 中；只读模式返回
+`applied: false` 与空的 `supersededIds`。非法 `maxChars` 或 `apply` 返回 400。
 
 ### GET /v1/history
 
@@ -591,7 +595,7 @@ trim 后为空的 tag 不会写入，原因出现在返回的 `issues` 中。
 | `import --in <path> [--force]` | 从 JSONL 按 id + checksum 导入；冲突默认整批不写入，`--force` 覆盖 |
 | `forget [--id <id>] [--source <client>] [--dry-run] [--yes]` | 删除整个作用域、按来源撤销，或按 id 删除单条记忆（`--id` 与 `--source` 互斥） |
 | `expire [--ttl-days <n>] [--now <ISO>]` | 把当前 owner 的 TTL 过期记录归档为可恢复的遗忘记录；省略 `--project` / `--project-id` 时覆盖所有 scope |
-| `compact [--max-chars <n>]` | 只读地把作用域内 active 记录事实压缩为摘要；传 `--project` / `--project-id` 时读取 project scope，否则读取 user scope |
+| `compact [--max-chars <n>] [--apply]` | 把作用域内 active 记录事实压缩为摘要；默认只读，`--apply` 把事实全被裁剪的源记录标为可恢复的 `superseded`；传 `--project` / `--project-id` 时读取 project scope，否则读取 user scope |
 | `purge --expired [--dry-run] [--yes]` | 删除 `validTo` 已过期的记录（跨作用域） |
 
 ### `recall [query]`
@@ -899,21 +903,25 @@ agent-rag expire --owner user_me --project . --ttl-days 30
 agent-rag expire --owner user_me --now 2026-12-21T00:00:00Z
 ```
 
-### `compact [--max-chars <n>]`
+### `compact [--max-chars <n>] [--apply]`
 
-只读地把当前 `--owner` 指定作用域内的 active 记录事实压缩为摘要，不修改、不删除
+把当前 `--owner` 指定作用域内的 active 记录事实压缩为摘要；默认只读，不修改、不删除
 原记录。仅 `confirmed` 或未设置 `status` 的记录参与，`candidate` 与 `superseded`
 记录会被忽略。传 `--project` 或 `--project-id` 时读取 project scope，否则读取
 user scope。
 
 - `--max-chars <n>`：可选，必须是整数且 `>= 0`，默认 `2500`；非法值以退出码 1 报错。
-- 成功时输出 `{ "summary": "...", "total": N, "kept": M, "dropped": K }`（JSON）：
-  `total` 是 active 事实总数，`kept` / `dropped` 是保留与被裁剪的事实数；`summary`
-  用 `; ` 连接保留的 `<subject> <predicate> <value>`，`maxChars` 为 0 时为空字符串。
+- `--apply`：可选布尔开关；开启后，事实全被裁剪的源记录会被标记为 `superseded`（不写入
+  `revised:` 原因，因此可通过 forgotten/restore 流程恢复）。
+- 成功时输出 `{ "summary": "...", "total": N, "kept": M, "dropped": K, "applied":
+  boolean, "supersededIds": [...] }`（JSON）：`total` 是 active 事实总数，`kept` /
+  `dropped` 是保留与被裁剪的事实数；`summary` 用 `; ` 连接保留的
+  `<subject> <predicate> <value>`，`maxChars` 为 0 时为空字符串；`supersededIds`
+  仅包含本次被标记为 `superseded` 的源记录 id。
 
 ```bash
 agent-rag compact --owner user_me --project . --max-chars 1200
-agent-rag compact --owner user_me
+agent-rag compact --owner user_me --apply --max-chars 1200
 ```
 
 ### `purge --expired`

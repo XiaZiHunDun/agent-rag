@@ -113,6 +113,8 @@ export interface CompactRequest {
   readonly ownerId?: string
   readonly projectId?: string
   readonly maxChars?: number
+  /** Persist superseded status for source records whose facts were all dropped. */
+  readonly apply?: boolean
 }
 
 export interface CompactResult {
@@ -120,6 +122,8 @@ export interface CompactResult {
   readonly total: number
   readonly kept: number
   readonly dropped: number
+  readonly applied: boolean
+  readonly supersededIds: readonly string[]
 }
 
 export interface HistoryRequest {
@@ -450,6 +454,14 @@ function validateCompactMaxChars(value: unknown): number {
   if (value === undefined) return DEFAULT_CONTEXT_MAX_CHARS
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new AgentRagRequestError("maxChars must be an integer >= 0")
+  }
+  return value
+}
+
+function validateCompactApply(value: unknown): boolean {
+  if (value === undefined) return false
+  if (typeof value !== "boolean") {
+    throw new AgentRagRequestError("apply must be a boolean")
   }
   return value
 }
@@ -788,8 +800,10 @@ export class AgentRagService {
   }
 
   /**
-   * Build a compacted summary of active facts in one target scope without
-   * mutating or deleting any source record.
+   * Build a compacted summary of active facts in one target scope. Read-only
+   * by default; with apply=true, source records whose facts were all dropped
+   * are marked superseded (without a "revised:" reason) so they remain
+   * restorable through the forgotten flow.
    */
   async compact(request: CompactRequest = {}): Promise<CompactResult> {
     const fields = requireRequestObject(request, "request")
@@ -798,32 +812,62 @@ export class AgentRagService {
       fields["projectId"] as string | undefined,
     )
     const maxChars = validateCompactMaxChars(fields["maxChars"])
+    const apply = validateCompactApply(fields["apply"])
     const scope: MemoryScopeRef =
       projectId === undefined
         ? { scope: "user", ownerId }
         : { scope: "project", ownerId, projectId }
     const subject = scopeKey(scope)
     const facts: CompactFact[] = []
+    const sourceRecords = new Map<string, MemoryRecord>()
+    const factCounts = new Map<string, number>()
     for (const record of await this.store.listAll()) {
       if (!recordMatchesScope(record, scope)) continue
       if (record.status === "candidate" || record.status === "superseded") continue
       if (record.facts === undefined) continue
-      for (const [predicate, value] of Object.entries(record.facts)) {
+      const entries = Object.entries(record.facts)
+      if (entries.length === 0) continue
+      sourceRecords.set(record.id, record)
+      factCounts.set(record.id, entries.length)
+      for (const [predicate, value] of entries) {
         facts.push({
           subject,
           predicate,
           value,
+          recordId: record.id,
           ...(record.status === undefined ? {} : { status: record.status }),
           updatedAt: record.updatedAt,
         })
       }
     }
     const result = compactFacts(facts, maxChars)
+    let supersededIds: readonly string[] = []
+    if (apply) {
+      const droppedCounts = new Map<string, number>()
+      for (const fact of result.dropped) {
+        const recordId = fact.recordId
+        if (typeof recordId !== "string") continue
+        droppedCounts.set(recordId, (droppedCounts.get(recordId) ?? 0) + 1)
+      }
+      const updates: MemoryRecord[] = []
+      const ids: string[] = []
+      for (const [recordId, totalCount] of factCounts) {
+        if ((droppedCounts.get(recordId) ?? 0) !== totalCount) continue
+        const record = sourceRecords.get(recordId)
+        if (record === undefined) continue
+        ids.push(recordId)
+        updates.push({ ...record, status: "superseded" })
+      }
+      if (updates.length > 0) await this.store.upsertMany(updates)
+      supersededIds = ids
+    }
     return {
       summary: result.summary,
       total: facts.length,
       kept: result.kept.length,
       dropped: result.dropped.length,
+      applied: apply,
+      supersededIds,
     }
   }
 

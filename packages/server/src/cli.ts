@@ -101,6 +101,7 @@ interface CliValues {
   readonly expired?: boolean
   readonly "dry-run"?: boolean
   readonly yes?: boolean
+  readonly apply?: boolean
   readonly mcp?: boolean
   readonly help?: boolean
 }
@@ -115,7 +116,7 @@ Commands:
   mcp                     Run an MCP stdio server (for dsh-wfxm, IDE agents)
   serve                   Run the HTTP JSON API server
   inject                  Print an injectable memory block for a goal
-  compact                 Summarize active facts in a scope without writing
+  compact                 Summarize active facts in a scope (--apply writes)
   recall [query]          Search memory and print hits as JSON
   remember                Save one durable fact
   forget                  Delete a whole scope, one source, or one id
@@ -170,8 +171,10 @@ inject options:
 
 compact options:
   --max-chars <n>         Summary budget (integer >= 0, default: 2500)
+  --apply                 Mark source records whose facts were all dropped as
+                          superseded (restorable via forgotten/restore)
   Reads the target user scope, or the project scope when --project or
-  --project-id is given. Original records are never modified.
+  --project-id is given. Without --apply, original records are never modified.
 
 recall options:
   --kind <kind>           Filter by memory kind; repeat for any-of (trimmed, deduped)
@@ -1307,6 +1310,7 @@ async function commandCompact(values: CliValues): Promise<void> {
     ownerId,
     ...(projectId === undefined ? {} : { projectId }),
     ...(maxChars === undefined ? {} : { maxChars }),
+    ...(values.apply ? { apply: true } : {}),
   })
   console.log(JSON.stringify(result, null, 2))
 }
@@ -1588,6 +1592,7 @@ async function main(): Promise<void> {
     expired: { type: "boolean" as const },
     "dry-run": { type: "boolean" as const },
     yes: { type: "boolean" as const },
+    apply: { type: "boolean" as const },
     mcp: { type: "boolean" as const },
     help: { type: "boolean" as const },
   }
