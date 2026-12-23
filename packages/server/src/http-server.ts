@@ -483,6 +483,12 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             ...(optionalBoolean(body, "includeCandidates") === undefined
               ? {}
               : { includeCandidates: optionalBoolean(body, "includeCandidates") }),
+            ...(optionalString(body, "rankBy") === undefined
+              ? {}
+              : { rankBy: optionalString(body, "rankBy") as RecallRequest["rankBy"] }),
+            ...(optionalBoolean(body, "trackAccess") === undefined
+              ? {}
+              : { trackAccess: optionalBoolean(body, "trackAccess") }),
           }
           sendJson(response, 200, { hits: await service.recall(recall) })
           return

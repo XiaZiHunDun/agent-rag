@@ -156,8 +156,9 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
   `rankHitsBySalience(hits, { now, halfLifeDays, limit })` 用
   `confidence × 时间衰减 × (1 + 0.05·ln(1+accessCount))` 重排并截回 `limit`；
   同分保持存储层原顺序。默认 `rankBy: "score"`，即保留纯 BM25 顺序。
-- HTTP `/v1/recall` 与 MCP `memory_recall` **尚未**透出这两个开关（只有嵌入式 SDK 与核心层可用）；
-  需要让远端助手也用上时，先补协议字段与 schema 校验，再改服务端调用。
+- HTTP `POST /v1/recall` 与 MCP `memory_recall` 均已透出 `rankBy`（`"score" | "salience"`）与
+  `trackAccess`（布尔值），由 `service` 与 MCP schema 统一校验（非法值返回 `400` / `isError`），
+  默认均保持关闭/原序。
 
 ### 注入
 

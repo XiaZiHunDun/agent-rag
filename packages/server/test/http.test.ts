@@ -1087,3 +1087,76 @@ test("later session reports keep profile fields they did not resend", async () =
     await app.close()
   }
 })
+
+test("POST /v1/recall forwards trackAccess and rankBy=salience and validates both", async () => {
+  const app = await startServer()
+  try {
+    const post = (path: string, body: Record<string, unknown>) =>
+      fetch(`${app.baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+
+    const high = await post("/v1/remember", {
+      ownerId: "user-1",
+      kind: "preference",
+      title: "部署规范-高置信",
+      text: "部署规范：优先走灰度发布流程",
+      confidence: 0.95,
+    })
+    assert.equal(high.status, 200)
+
+    const low = await post("/v1/remember", {
+      ownerId: "user-1",
+      kind: "preference",
+      title: "部署规范-低置信",
+      text: "部署规范：临时跳过灰度直接发版",
+      confidence: 0.2,
+    })
+    assert.equal(low.status, 200)
+
+    // 开启 trackAccess 召回高置信记录，验证访问计数写回
+    const tracked = await post("/v1/recall", {
+      ownerId: "user-1",
+      text: "部署规范",
+      trackAccess: true,
+    })
+    assert.equal(tracked.status, 200)
+    const trackedBody = (await tracked.json()) as {
+      hits: Array<{ record: { title: string; facts?: { accessCount?: number } } }>
+    }
+    assert.equal(trackedBody.hits.length, 2)
+
+    // 再用 rankBy="salience" 召回，高置信且已累加访问计数的记录排在首位，且能读到递增后的 accessCount
+    const salient = await post("/v1/recall", {
+      ownerId: "user-1",
+      text: "部署规范",
+      rankBy: "salience",
+    })
+    assert.equal(salient.status, 200)
+    const salientBody = (await salient.json()) as {
+      hits: Array<{ record: { title: string; facts?: { accessCount?: number } } }>
+    }
+    assert.equal(salientBody.hits[0]?.record.title, "部署规范-高置信")
+    assert.equal(salientBody.hits[0]?.record.facts?.accessCount, 1)
+
+    // 非法 rankBy 与非布尔 trackAccess 返回 400
+    const badRank = await post("/v1/recall", {
+      ownerId: "user-1",
+      text: "部署规范",
+      rankBy: "unknown",
+    })
+    assert.equal(badRank.status, 400)
+
+    const badTrack = await post("/v1/recall", {
+      ownerId: "user-1",
+      text: "部署规范",
+      trackAccess: "yes",
+    })
+    assert.equal(badTrack.status, 400)
+  } finally {
+    await app.close()
+  }
+})
+

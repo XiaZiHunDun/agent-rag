@@ -211,6 +211,10 @@ export interface RecallRequest {
   readonly includeExpired?: boolean
   /** Review mode: include unconfirmed candidates. Default false. */
   readonly includeCandidates?: boolean
+  /** Ranking mode: `"score"` (default) or `"salience"` (confidence * recency * accessCount). */
+  readonly rankBy?: "score" | "salience"
+  /** When true, increment `facts.accessCount` for returned hits. Default false. */
+  readonly trackAccess?: boolean
 }
 
 export interface RememberRequest {

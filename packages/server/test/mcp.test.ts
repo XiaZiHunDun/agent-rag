@@ -793,3 +793,64 @@ test("mcp enforces scope and projectId coherence", async () => {
     await server.close()
   }
 })
+
+test("mcp memory_recall forwards trackAccess and rankBy=salience and rejects invalid values", async () => {
+  const service = makeMcpService()
+  const server = createMcpServer({ service, defaultOwnerId: "user-1" })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: "test-client", version: "0.0.0" })
+  await client.connect(clientTransport)
+
+  try {
+    await service.remember({
+      ownerId: "user-1",
+      kind: "preference",
+      title: "发布规范-高置信",
+      text: "发布规范：先跑门禁再发版",
+      confidence: 0.95,
+    })
+    await service.remember({
+      ownerId: "user-1",
+      kind: "preference",
+      title: "发布规范-低置信",
+      text: "发布规范：跳过门禁直接发版",
+      confidence: 0.2,
+    })
+
+    const tracked = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布规范", trackAccess: true },
+    })
+    assert.notEqual(tracked.isError, true)
+
+    const salient = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布规范", rankBy: "salience" },
+    })
+    assert.notEqual(salient.isError, true)
+    const hits = JSON.parse(textOf(salient)) as Array<{ title: string }>
+    assert.equal(hits[0]?.title, "发布规范-高置信")
+
+    // 验证 trackAccess 确实把 accessCount 写回了底层存储
+    const rawHits = await service.recall({ ownerId: "user-1", text: "发布规范" })
+    assert.ok(rawHits.every((hit) => hit.record.facts?.accessCount === 1))
+
+    // 非法 rankBy 与非布尔 trackAccess 被 MCP schema 拒绝
+    const badRank = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布规范", rankBy: "invalid" },
+    })
+    assert.equal(badRank.isError, true)
+
+    const badTrack = await client.callTool({
+      name: "memory_recall",
+      arguments: { text: "发布规范", trackAccess: "yes" },
+    })
+    assert.equal(badTrack.isError, true)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+

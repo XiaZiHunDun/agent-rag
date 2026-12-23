@@ -120,14 +120,18 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
   "minConfidence": 0.5,
   "includeSensitive": false,
   "includeExpired": false,
-  "includeCandidates": false
+  "includeCandidates": false,
+  "rankBy": "score",
+  "trackAccess": false
 }
 ```
 
 不传 `projectId` 时检索 user scope，传入则检索 project scope。响应 `{ "hits": MemoryHit[] }`。
 `status="candidate"` 的记录（会话投影出的推断事实）默认不返回；只有显式传
 `includeCandidates: true`（复盘 / 维护用途）才会出现在结果里，`includeCandidates`
-必须是布尔值，否则返回 `400`。
+必须是布尔值，否则返回 `400`。`rankBy` 可选 `"score"`（默认，纯检索分）或
+`"salience"`（按置信度 × 时间衰减 × 访问计数重排），非法值返回 `400`；`trackAccess`
+为 `true` 时召回命中后递增对应记录的 `facts.accessCount`（默认 `false`，非布尔值返回 `400`）。
 
 过滤参数会由 service 统一校验与归一：`limit` 必须是 1..50 的整数，
 `minConfidence` 必须在 0..1 之间，`kinds` 中每项 trim 后必须是已定义的 kind，
@@ -444,7 +448,7 @@ MCP 有两种传输，暴露同一组工具与同一份记忆：
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
 | `memory_context` | `goal?`, `files?`, `projectId?`, `maxChars?`, `includeSensitive?` | 注入文本块（无命中时提示 no relevant memory） |
-| `memory_recall` | `text`, `scope?`, `projectId?`, `limit?`, `kinds?`, `tags?`, `minConfidence?`, `includeSensitive?`, `includeExpired?` | 命中列表 JSON |
+| `memory_recall` | `text`, `scope?`, `projectId?`, `limit?`, `kinds?`, `tags?`, `minConfidence?`, `includeSensitive?`, `includeExpired?`, `includeCandidates?`, `rankBy?`, `trackAccess?` | 命中列表 JSON |
 | `memory_remember` | `kind`, `title`, `text`, `scope?`, `projectId?`, `facts?`, `tags?`, `supersedes?`, `confidence?`, `sensitivity?` | 新记录 JSON |
 | `memory_report_task` | `taskId`, `goal`, `summary`, `status`, `projectId?`, `project?`, `changedFiles?`, `tests?`, `items?` | `{ projectId, written, recordIds, issues }` |
 | `memory_report_session` | `sessionId`, `summary`, `profile?`, `facts?`（`facts[].kind?` 须为 `MemoryKind`；`facts[].tags?`、`facts[].confidence?` 0..1、`facts[].sensitivity?` 为 `normal` / `private` / `secret`） | `{ written, recordIds, issues }` |

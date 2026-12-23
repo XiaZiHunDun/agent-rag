@@ -233,6 +233,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           .boolean()
           .optional()
           .describe("Review mode: include unconfirmed candidate facts. Default false"),
+        rankBy: z
+          .enum(["score", "salience"])
+          .optional()
+          .describe('Ranking mode: "score" (default) or "salience" (confidence * recency * accessCount)'),
+        trackAccess: z
+          .boolean()
+          .optional()
+          .describe("When true, increment facts.accessCount for returned hits. Default false"),
       },
     },
     async (args) => {
@@ -261,6 +269,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         ...(args.includeCandidates === undefined
           ? {}
           : { includeCandidates: args.includeCandidates }),
+        ...(args.rankBy === undefined ? {} : { rankBy: args.rankBy }),
+        ...(args.trackAccess === undefined ? {} : { trackAccess: args.trackAccess }),
       })
       const hitsPayload = hits.map((hit) => ({
         id: hit.record.id,

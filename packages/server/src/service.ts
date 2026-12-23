@@ -463,6 +463,16 @@ function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters
       throw new AgentRagRequestError("minConfidence must be a number between 0 and 1")
     }
   }
+  if (
+    request.rankBy !== undefined &&
+    request.rankBy !== "score" &&
+    request.rankBy !== "salience"
+  ) {
+    throw new AgentRagRequestError('rankBy must be "score" or "salience"')
+  }
+  if (request.trackAccess !== undefined && typeof request.trackAccess !== "boolean") {
+    throw new AgentRagRequestError("trackAccess must be a boolean")
+  }
 
   let kinds: readonly MemoryKind[] | undefined
   if (request.kinds !== undefined) {
@@ -567,6 +577,8 @@ export class AgentRagService {
       ...(request.includeCandidates === undefined
         ? {}
         : { includeCandidates: request.includeCandidates }),
+      ...(request.rankBy === undefined ? {} : { rankBy: request.rankBy }),
+      ...(request.trackAccess === undefined ? {} : { trackAccess: request.trackAccess }),
     })
   }
 
