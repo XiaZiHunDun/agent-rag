@@ -9,6 +9,7 @@ import {
   isExpired,
   memoryChecksum,
   recordMatchesScope,
+  type ConflictStrategy,
   type MemoryFacts,
   type MemoryFeedbackAction,
   type MemoryFeedbackSurface,
@@ -40,6 +41,7 @@ const NO_PROJECT_ROOT_WARNING =
 interface CliValues {
   readonly "data-dir"?: string
   readonly store?: string
+  readonly "conflict-strategy"?: string
   readonly to?: string
   readonly owner?: string
   readonly user?: string
@@ -126,6 +128,8 @@ Common options:
   --data-dir <dir>        Data directory (default: ~/.agent-rag, or AGENT_RAG_HOME)
   --store json|sqlite|memory
                           Store backend (default: json; sqlite is experimental)
+  --conflict-strategy prefer-user|prefer-newer|prefer-confidence
+                          Conflict resolution strategy on write (optional)
   --project <path>        Local repository path; resolved to a projectId
   --project-id <id>       Explicit project id
 
@@ -295,10 +299,23 @@ function storeKind(values: CliValues): StoreKind {
   return kind
 }
 
+function conflictStrategy(values: CliValues): ConflictStrategy | undefined {
+  const raw = values["conflict-strategy"]
+  if (raw === undefined) return undefined
+  if (raw !== "prefer-user" && raw !== "prefer-newer" && raw !== "prefer-confidence") {
+    throw new Error(
+      `unknown conflict strategy: ${raw} (expected prefer-user, prefer-newer or prefer-confidence)`,
+    )
+  }
+  return raw
+}
+
 async function loadStores(values: CliValues): Promise<OpenedStores> {
+  const strategy = conflictStrategy(values)
   return openStores({
     store: storeKind(values),
     ...(values["data-dir"] === undefined ? {} : { dataDir: values["data-dir"] }),
+    ...(strategy === undefined ? {} : { conflictStrategy: strategy }),
   })
 }
 
@@ -1431,6 +1448,7 @@ async function main(): Promise<void> {
   const commonOptions = {
     "data-dir": { type: "string" as const },
     store: { type: "string" as const },
+    "conflict-strategy": { type: "string" as const },
     owner: { type: "string" as const },
     user: { type: "string" as const },
     project: { type: "string" as const },

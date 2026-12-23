@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { createMemoryRecord, type MemoryRecord } from "@agent-rag/core"
-import { InMemoryTextStore } from "../src/index.ts"
+import { InMemoryTextStore, JsonTextStore, SqliteTextStore } from "../src/index.ts"
 import { factConsolidationHooks } from "../src/fact-consolidation.ts"
 
 const scope = { scope: "project" as const, ownerId: "user-1", projectId: "proj-1" }
@@ -13,6 +16,8 @@ function record(
     text?: string
     facts: Record<string, string>
     updatedAt: string
+    source?: MemoryRecord["source"]
+    confidence?: number
   },
 ): MemoryRecord {
   return createMemoryRecord({
@@ -23,7 +28,8 @@ function record(
     kind: "note",
     title: overrides.title ?? "城市配置",
     text: overrides.text ?? "记录城市的配置。",
-    source: { kind: "manual", ref: `test:${id}` },
+    source: overrides.source ?? { kind: "manual", ref: `test:${id}` },
+    ...(overrides.confidence === undefined ? {} : { confidence: overrides.confidence }),
     facts: overrides.facts,
     updatedAt: overrides.updatedAt,
   })
@@ -131,3 +137,47 @@ test("logs consolidation errors without failing the main write", async () => {
   assert.equal(logged.length, 1)
   assert.ok(String(logged[0]?.[1]).includes("merge exploded"))
 })
+
+test("conflictStrategy=prefer-confidence overrides default source authority across stores", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-conflict-strategy-"))
+  const manualLow = record("manual-low", {
+    title: "手工低置信",
+    text: "默认规则下 manual 权威更高。",
+    facts: { city: "北京" },
+    updatedAt: "2025-02-01T00:00:00.000Z",
+    source: { kind: "manual", ref: "manual:1", client: "cli" },
+    confidence: 0.3,
+  })
+  const autoHigh = record("auto-high", {
+    title: "自动高置信",
+    text: "prefer-confidence 下高置信度胜出。",
+    facts: { city: "深圳" },
+    updatedAt: "2025-01-01T00:00:00.000Z",
+    source: { kind: "task_result", ref: "task:1", client: "cli" },
+    confidence: 0.95,
+  })
+
+  try {
+    const stores = [
+      new InMemoryTextStore({ conflictStrategy: "prefer-confidence" }),
+      await JsonTextStore.open(join(dir, "memory.json"), {
+        conflictStrategy: "prefer-confidence",
+      }),
+      await SqliteTextStore.open(join(dir, "memory.sqlite"), {
+        conflictStrategy: "prefer-confidence",
+      }),
+    ]
+    for (const store of stores) {
+      await store.upsert(manualLow)
+      await store.upsert(autoHigh)
+      const winner = await store.get("auto-high")
+      const loser = await store.get("manual-low")
+      assert.deepEqual(winner?.facts, { city: "深圳" })
+      assert.notEqual(winner?.status, "superseded")
+      assert.equal(loser?.status, "superseded")
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

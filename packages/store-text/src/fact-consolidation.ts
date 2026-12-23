@@ -4,6 +4,7 @@ import {
   resolveConflicts,
   scopeKey,
   type ConflictFact,
+  type ConflictStrategy,
   type MemoryFactValue,
   type MemoryFacts,
   type MemoryRecord,
@@ -20,7 +21,8 @@ interface ConsolidationFact extends ConflictFact, MergeFact {
  * without making the main write fail.
  */
 export const factConsolidationHooks = {
-  resolve: (facts: readonly ConsolidationFact[]) => resolveConflicts(facts),
+  resolve: (facts: readonly ConsolidationFact[], strategy?: ConflictStrategy) =>
+    resolveConflicts(facts, strategy),
   merge: (facts: readonly ConsolidationFact[]) => mergeFacts(facts),
 }
 
@@ -64,7 +66,10 @@ export function logFactConsolidationError(error: unknown): void {
  * or merging are removed from the record's active facts; when no active fact
  * remains, the record itself is marked `"superseded"`.
  */
-export function consolidateRecords(records: readonly MemoryRecord[]): readonly MemoryRecord[] {
+export function consolidateRecords(
+  records: readonly MemoryRecord[],
+  strategy?: ConflictStrategy,
+): readonly MemoryRecord[] {
   const projected: ConsolidationFact[] = []
   for (const record of records) {
     if (!isActiveRecord(record) || record.facts === undefined) continue
@@ -85,7 +90,7 @@ export function consolidateRecords(records: readonly MemoryRecord[]): readonly M
   }
   if (projected.length === 0) return []
 
-  const resolved = factConsolidationHooks.resolve(projected).resolved
+  const resolved = factConsolidationHooks.resolve(projected, strategy).resolved
   const merged = factConsolidationHooks.merge(resolved).kept
 
   const superseded = new Set<string>()
@@ -119,9 +124,12 @@ export function consolidateRecords(records: readonly MemoryRecord[]): readonly M
 }
 
 /** Run consolidation, catching and logging any error so the write still succeeds. */
-export function consolidateRecordsSafely(records: readonly MemoryRecord[]): readonly MemoryRecord[] {
+export function consolidateRecordsSafely(
+  records: readonly MemoryRecord[],
+  strategy?: ConflictStrategy,
+): readonly MemoryRecord[] {
   try {
-    return consolidateRecords(records)
+    return consolidateRecords(records, strategy)
   } catch (error) {
     logFactConsolidationError(error)
     return []

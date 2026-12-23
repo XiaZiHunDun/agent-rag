@@ -8,6 +8,7 @@ import {
   scopeKey,
   validateMemoryFeedback,
   validateScopeRef,
+  type ConflictStrategy,
   type FeedbackQuery,
   type FeedbackStatsQuery,
   type ForgottenFact,
@@ -164,16 +165,24 @@ function rowToRecord(row: MemoryRow): MemoryRecord {
 export interface SqliteTextStoreOptions {
   /** Default TTL in days for searches; defaults to 180. */
   readonly ttlDays?: number
+  /** Conflict resolution strategy applied on write consolidation. */
+  readonly conflictStrategy?: ConflictStrategy
 }
 
 export class SqliteTextStore implements TextMemoryStore {
   private readonly db: DatabaseSync
   private readonly ttlDays: number
+  private readonly conflictStrategy: ConflictStrategy | undefined
   private readonly statements = new Map<string, StatementSync>()
 
-  private constructor(db: DatabaseSync, ttlDays: number) {
+  private constructor(
+    db: DatabaseSync,
+    ttlDays: number,
+    conflictStrategy: ConflictStrategy | undefined,
+  ) {
     this.db = db
     this.ttlDays = ttlDays
+    this.conflictStrategy = conflictStrategy
   }
 
   static async open(
@@ -189,7 +198,11 @@ export class SqliteTextStore implements TextMemoryStore {
     db.exec("PRAGMA synchronous = NORMAL")
     db.exec("PRAGMA temp_store = MEMORY")
     db.exec("PRAGMA busy_timeout = 5000")
-    const store = new SqliteTextStore(db, resolveTtlDays(options.ttlDays))
+    const store = new SqliteTextStore(
+      db,
+      resolveTtlDays(options.ttlDays),
+      options.conflictStrategy,
+    )
     store.migrate()
     return store
   }
@@ -320,7 +333,10 @@ export class SqliteTextStore implements TextMemoryStore {
            WHERE scope = ? AND owner_id = ? AND project_id = ?`,
         )
         .all(record.scope, record.ownerId, record.projectId ?? "") as unknown as readonly MemoryRow[]
-      changes = consolidateRecordsSafely(rows.map((row) => rowToRecord(row)))
+      changes = consolidateRecordsSafely(
+        rows.map((row) => rowToRecord(row)),
+        this.conflictStrategy,
+      )
     } catch (error) {
       logFactConsolidationError(error)
       return

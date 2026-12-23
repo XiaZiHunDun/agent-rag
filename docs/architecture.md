@@ -160,6 +160,14 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
   `trackAccess`（布尔值），由 `service` 与 MCP schema 统一校验（非法值返回 `400` / `isError`），
   默认均保持关闭/原序。
 
+**写入冲突消解策略**（2026-12-23 透出到 store 构造与 CLI）：
+
+- `InMemoryTextStore`、`JsonTextStore`、`SqliteTextStore`、`PostgresTextStore` 的构造选项与
+  `openStores()` 均支持可选 `conflictStrategy?: "prefer-user" | "prefer-newer" | "prefer-confidence"`，
+  下传至 `consolidateRecordsSafely()` / `resolveConflicts()`；未传时沿用默认规则
+  （source 权威度 → `updatedAt` → `confidence`）。
+- CLI 通用选项新增 `--conflict-strategy <strategy>`，非法值直接退出并报明确错误。
+
 ### 注入
 
 `AgentRagClient.inject()` 组合三类结果，交给 `buildMemoryContext()`：

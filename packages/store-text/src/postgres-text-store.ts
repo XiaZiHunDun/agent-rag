@@ -10,6 +10,7 @@ import {
   validateScopeRef,
 } from "@agent-rag/core"
 import type {
+  ConflictStrategy,
   FeedbackQuery,
   FeedbackStatsQuery,
   ForgottenFact,
@@ -174,22 +175,34 @@ function queryTokens(text: string): string {
 export interface PostgresTextStoreOptions {
   /** Default TTL in days for searches; defaults to 180. */
   readonly ttlDays?: number
+  /** Conflict resolution strategy applied on write consolidation. */
+  readonly conflictStrategy?: ConflictStrategy
 }
 
 export class PostgresTextStore implements TextMemoryStore {
   private readonly client: SqlClient
   private readonly ttlDays: number
+  private readonly conflictStrategy: ConflictStrategy | undefined
 
-  private constructor(client: SqlClient, ttlDays: number) {
+  private constructor(
+    client: SqlClient,
+    ttlDays: number,
+    conflictStrategy: ConflictStrategy | undefined,
+  ) {
     this.client = client
     this.ttlDays = ttlDays
+    this.conflictStrategy = conflictStrategy
   }
 
   static async open(
     client: SqlClient,
     options: PostgresTextStoreOptions = {},
   ): Promise<PostgresTextStore> {
-    const store = new PostgresTextStore(client, resolveTtlDays(options.ttlDays))
+    const store = new PostgresTextStore(
+      client,
+      resolveTtlDays(options.ttlDays),
+      options.conflictStrategy,
+    )
     await store.init()
     return store
   }
@@ -216,7 +229,10 @@ export class PostgresTextStore implements TextMemoryStore {
          WHERE scope=$1 AND owner_id=$2 AND project_id=$3`,
         [record.scope, record.ownerId, record.projectId ?? ""],
       )
-      const changes = consolidateRecordsSafely(result.rows.map(rowToRecord))
+      const changes = consolidateRecordsSafely(
+        result.rows.map(rowToRecord),
+        this.conflictStrategy,
+      )
       for (const changed of changes) await this.writeRecord(changed)
     } catch (error) {
       logFactConsolidationError(error)

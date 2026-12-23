@@ -352,3 +352,52 @@ test("migrate copies the JSON snapshot into SQLite and refuses unsafe targets", 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("CLI --conflict-strategy forwards strategy to store and rejects unknown values", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-rag-cli-conflict-"))
+  try {
+    const bad = runCli(
+      "stats",
+      "--data-dir", dir,
+      "--conflict-strategy", "unknown",
+    )
+    assert.equal(bad.status, 1)
+    assert.match(bad.stderr, /unknown conflict strategy/)
+
+    const first = runCli(
+      "remember",
+      "--data-dir", dir,
+      "--owner", "user-1",
+      "--kind", "preference",
+      "--title", "城市-低置信",
+      "--text", "居住城市偏好",
+      "--facts", JSON.stringify({ city: "北京" }),
+      "--confidence", "0.2",
+      "--conflict-strategy", "prefer-confidence",
+    )
+    assert.equal(first.status, 0)
+
+    const second = runCli(
+      "remember",
+      "--data-dir", dir,
+      "--owner", "user-1",
+      "--kind", "preference",
+      "--title", "城市-高置信",
+      "--text", "居住城市偏好",
+      "--facts", JSON.stringify({ city: "上海" }),
+      "--confidence", "0.95",
+      "--conflict-strategy", "prefer-confidence",
+    )
+    assert.equal(second.status, 0)
+
+    const hits = JSON.parse(
+      runCli("recall", "--data-dir", dir, "--owner", "user-1", "--text", "城市").stdout,
+    ) as Array<{ record: { title: string; facts?: { city?: string } } }>
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]?.record.title, "城市-高置信")
+    assert.equal(hits[0]?.record.facts?.city, "上海")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

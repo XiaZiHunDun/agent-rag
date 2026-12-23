@@ -8,6 +8,7 @@ import {
   validateMemoryRecord,
 } from "@agent-rag/core"
 import type {
+  ConflictStrategy,
   FeedbackQuery,
   FeedbackStatsQuery,
   ForgottenFact,
@@ -49,6 +50,8 @@ export interface JsonTextStoreOptions {
   readonly lock?: JsonTextStoreLockOptions
   /** Default TTL in days for searches; defaults to 180. */
   readonly ttlDays?: number
+  /** Conflict resolution strategy applied on write consolidation. */
+  readonly conflictStrategy?: ConflictStrategy
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -107,6 +110,7 @@ export class JsonTextStore implements TextMemoryStore {
   private readonly lockPath: string
   private readonly lock: Required<JsonTextStoreLockOptions>
   private readonly ttlDays: number
+  private readonly conflictStrategy: ConflictStrategy | undefined
   private inner: InMemoryTextStore
   private signature: string | null = null
 
@@ -119,12 +123,18 @@ export class JsonTextStore implements TextMemoryStore {
     this.lockPath = `${filePath}.lock`
     this.lock = resolveFileLockOptions(options.lock)
     this.ttlDays = resolveTtlDays(options.ttlDays)
+    this.conflictStrategy = options.conflictStrategy
     this.inner = inner
   }
 
   static async open(filePath: string, options: JsonTextStoreOptions = {}): Promise<JsonTextStore> {
     const snapshot = await readSnapshotFile(filePath)
-    const inner = new InMemoryTextStore({ ttlDays: resolveTtlDays(options.ttlDays) })
+    const inner = new InMemoryTextStore({
+      ttlDays: resolveTtlDays(options.ttlDays),
+      ...(options.conflictStrategy === undefined
+        ? {}
+        : { conflictStrategy: options.conflictStrategy }),
+    })
     inner.loadRecords(snapshot.records)
     await inner.loadFeedback(snapshot.feedback)
     const store = new JsonTextStore(filePath, inner, options)
@@ -228,7 +238,10 @@ export class JsonTextStore implements TextMemoryStore {
 
   private async reloadFromDisk(): Promise<void> {
     const snapshot = await readSnapshotFile(this.filePath)
-    const inner = new InMemoryTextStore({ ttlDays: this.ttlDays })
+    const inner = new InMemoryTextStore({
+      ttlDays: this.ttlDays,
+      ...(this.conflictStrategy === undefined ? {} : { conflictStrategy: this.conflictStrategy }),
+    })
     inner.loadRecords(snapshot.records)
     await inner.loadFeedback(snapshot.feedback)
     this.inner = inner

@@ -13,6 +13,7 @@ import {
   validateScopeRef,
 } from "@agent-rag/core"
 import type {
+  ConflictStrategy,
   FeedbackQuery,
   FeedbackStatsQuery,
   ForgottenFact,
@@ -42,6 +43,8 @@ import {
 export interface InMemoryTextStoreOptions {
   /** Default TTL in days for searches; defaults to 180. */
   readonly ttlDays?: number
+  /** Conflict resolution strategy applied on write consolidation. */
+  readonly conflictStrategy?: ConflictStrategy
 }
 
 /**
@@ -54,9 +57,11 @@ export class InMemoryTextStore implements TextMemoryStore {
   private readonly index = new TextIndex()
   private readonly feedback = new Map<string, MemoryFeedback>()
   private readonly ttlDays: number
+  private readonly conflictStrategy: ConflictStrategy | undefined
 
   constructor(options: InMemoryTextStoreOptions = {}) {
     this.ttlDays = resolveTtlDays(options.ttlDays)
+    this.conflictStrategy = options.conflictStrategy
   }
 
   async upsert(record: MemoryRecord): Promise<void> {
@@ -270,7 +275,7 @@ export class InMemoryTextStore implements TextMemoryStore {
   }
 
   private consolidateSync(): void {
-    const changes = consolidateRecordsSafely([...this.records.values()])
+    const changes = consolidateRecordsSafely([...this.records.values()], this.conflictStrategy)
     if (changes.length === 0) return
     try {
       for (const changed of changes) this.storeSync(changed)

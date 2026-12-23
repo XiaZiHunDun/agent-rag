@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { ProjectRegistry, TextMemoryStore } from "@agent-rag/core"
+import type { ConflictStrategy, ProjectRegistry, TextMemoryStore } from "@agent-rag/core"
 import { InMemoryProjectRegistry } from "@agent-rag/core"
 import {
   InMemoryTextStore,
@@ -14,6 +14,7 @@ export type StoreKind = "json" | "sqlite" | "memory"
 export interface OpenStoresOptions {
   readonly store?: StoreKind
   readonly dataDir?: string
+  readonly conflictStrategy?: ConflictStrategy
 }
 
 export interface OpenedStores {
@@ -33,16 +34,24 @@ export function defaultDataDir(): string {
 export async function openStores(options: OpenStoresOptions = {}): Promise<OpenedStores> {
   const dataDir = options.dataDir ?? defaultDataDir()
   const kind = options.store ?? "json"
+  const storeOptions =
+    options.conflictStrategy === undefined
+      ? {}
+      : { conflictStrategy: options.conflictStrategy }
 
   if (kind === "memory") {
-    return { store: new InMemoryTextStore(), registry: new InMemoryProjectRegistry(), dataDir }
+    return {
+      store: new InMemoryTextStore(storeOptions),
+      registry: new InMemoryProjectRegistry(),
+      dataDir,
+    }
   }
 
   const projectsFile = join(dataDir, "projects.json")
   if (kind === "sqlite") {
     const sqliteFile = join(dataDir, "memory.sqlite")
     const [store, registry] = await Promise.all([
-      SqliteTextStore.open(sqliteFile),
+      SqliteTextStore.open(sqliteFile, storeOptions),
       JsonProjectRegistry.open(projectsFile),
     ])
     return { store, registry, dataDir, sqliteFile, projectsFile }
@@ -50,7 +59,7 @@ export async function openStores(options: OpenStoresOptions = {}): Promise<Opene
 
   const memoryFile = join(dataDir, "memory.json")
   const [store, registry] = await Promise.all([
-    JsonTextStore.open(memoryFile),
+    JsonTextStore.open(memoryFile, storeOptions),
     JsonProjectRegistry.open(projectsFile),
   ])
   return { store, registry, dataDir, memoryFile, projectsFile }
