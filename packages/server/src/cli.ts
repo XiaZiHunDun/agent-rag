@@ -19,7 +19,11 @@ import {
   type MemorySensitivity,
 } from "@agent-rag/core"
 import { createHttpServer } from "./http-server.ts"
-import { createAgentMemoryMirrorFromEnv, withAgentMemoryMirror } from "@agent-rag/store-text"
+import {
+  buildShadowReportFromJsonl,
+  createAgentMemoryMirrorFromEnv,
+  withAgentMemoryMirror,
+} from "@agent-rag/store-text"
 import type { AgentMemoryMirror } from "@agent-rag/store-text"
 import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
 import { migrateJsonToSqlite } from "./migrate.ts"
@@ -123,6 +127,9 @@ Commands:
   export --out <path>     Export all memory records as JSONL
   import --in <path>      Import memory records from a JSONL file
                           (add --force to overwrite conflicting ids)
+  shadow-report [--in <path>]
+                          Print an agentmemory shadow report as JSON
+                          (default: AGENT_RAG_AGENTMEMORY_LOG)
   migrate --to sqlite     Copy memory.json into memory.sqlite in the data dir
                           (--dry-run previews; --force merges into a non-empty target)
 
@@ -1489,6 +1496,28 @@ async function commandExpire(values: CliValues): Promise<void> {
   console.log(JSON.stringify({ expired }, null, 2))
 }
 
+async function commandShadowReport(values: CliValues): Promise<void> {
+  const logPath = values.in ?? process.env["AGENT_RAG_AGENTMEMORY_LOG"]
+  if (logPath === undefined || logPath.trim() === "") {
+    throw new Error(
+      "shadow-report requires --in <path> or AGENT_RAG_AGENTMEMORY_LOG pointing to a JSONL file",
+    )
+  }
+  let content: string
+  try {
+    content = await readFile(logPath, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`shadow-report log file not found: ${logPath}`)
+    }
+    throw new Error(
+      `shadow-report failed to read ${logPath}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  const report = buildShadowReportFromJsonl(content)
+  console.log(JSON.stringify(report, null, 2))
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   const command = argv[0]
@@ -1622,6 +1651,9 @@ async function main(): Promise<void> {
       return
     case "import":
       await commandImport(cliValues)
+      return
+    case "shadow-report":
+      await commandShadowReport(cliValues)
       return
     case "migrate":
       await commandMigrate(cliValues)
