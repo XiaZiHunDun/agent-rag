@@ -109,3 +109,42 @@ test("recall rankBy=salience overscans candidates and trims to limit", async () 
     ["c-high", "b-mid"],
   )
 })
+
+test("recall rankBy=salience keeps relevant text matches ahead of weak tail noise", async () => {
+  const store = new InMemoryTextStore()
+  await store.upsert(
+    createMemoryRecord({
+      id: "strong-match",
+      ...scope,
+      kind: "preference",
+      title: "Node 版本",
+      text: "已升级为默认使用 Node 24 LTS 进行开发",
+      source: { kind: "manual", ref: "test", client: "test" },
+      confidence: 0.9,
+      updatedAt: "2026-05-15T00:00:00.000Z",
+    }),
+  )
+  await store.upsert(
+    createMemoryRecord({
+      id: "weak-recent",
+      ...scope,
+      kind: "preference",
+      title: "文档习惯",
+      text: "默认把会议纪要存到归档目录",
+      source: { kind: "manual", ref: "test", client: "test" },
+      confidence: 0.95,
+      updatedAt: now,
+      facts: { accessCount: 50 },
+    }),
+  )
+
+  const client = new AgentRagClient({ store })
+  const hits = await client.recall({
+    scope,
+    text: "现在默认使用哪个 Node 版本",
+    now,
+    limit: 1,
+    rankBy: "salience",
+  })
+  assert.equal(hits[0]?.record.id, "strong-match")
+})

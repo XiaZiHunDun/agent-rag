@@ -95,7 +95,15 @@ export class AgentRagClient {
         candidateQuery,
         query.includeCandidates === true,
       )
-      hits = rankHitsBySalience(candidates, {
+      // When a text query is given, keep salience reranking within the relevant
+      // score band so unrelated recent records do not displace strong matches.
+      const hasText = typeof query.text === "string" && query.text.trim() !== ""
+      const maxScore = candidates.reduce((best, hit) => Math.max(best, hit.score), 0)
+      const eligible =
+        hasText && maxScore > 0
+          ? candidates.filter((hit) => hit.score >= maxScore * 0.35)
+          : candidates
+      hits = rankHitsBySalience(eligible, {
         now: query.now ?? new Date().toISOString(),
         limit,
       })

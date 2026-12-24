@@ -12,6 +12,19 @@ const K1 = 1.2
 const B = 0.75
 const TITLE_WEIGHT = 3
 
+const CJK_STOPWORDS = new Set([
+  "的", "了", "是", "我", "你", "他", "她", "它", "们", "在", "有", "和", "与", "及", "或",
+  "吗", "呢", "吧", "啊", "哦", "呀", "什", "么", "什么", "哪", "哪里", "哪个", "哪些", "哪儿",
+  "怎", "怎么", "怎样", "多", "多少", "几", "可", "可以", "能", "会", "要", "就", "也", "都",
+  "很", "最", "这", "那", "一", "个", "把", "被", "给", "对", "从", "到", "里", "中", "上", "下",
+  "去", "来", "用", "做", "说", "看", "想", "知道", "一下", "一些", "一个", "我们", "你们", "他们",
+  "平时", "现在", "目前", "一般", "通常", "如果", "时候", "应该", "需要", "是否", "有没有",
+])
+
+function isSingleCjk(term: string): boolean {
+  return term.length === 1 && /[\u3400-\u9fff]/.test(term)
+}
+
 export function tokenize(text: string): string[] {
   const normalized = text.normalize("NFKC").toLowerCase()
   const tokens: string[] = []
@@ -115,8 +128,11 @@ export class TextIndex {
   search(queryText: string): readonly TextSearchHit[] {
     const normalizedQuery = queryText.normalize("NFKC").toLowerCase().trim()
     if (!normalizedQuery) return []
-    const terms = [...new Set(tokenize(queryText))]
-    if (terms.length === 0) return []
+    const rawTerms = [...new Set(tokenize(queryText))]
+    if (rawTerms.length === 0) return []
+    const filteredTerms = rawTerms.filter((term) => !CJK_STOPWORDS.has(term))
+    const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms
+    const hasSpecificTerm = terms.some((term) => !isSingleCjk(term))
 
     const total = this.docs.size
     if (total === 0) return []
@@ -129,12 +145,14 @@ export class TextIndex {
       if (!bucket || bucket.size === 0) continue
       const df = bucket.size
       const idf = Math.log(1 + (total - df + 0.5) / (df + 0.5))
+      // Dampen single CJK character hits when multi-char or Latin terms exist.
+      const termWeight = hasSpecificTerm && isSingleCjk(term) ? 0.25 : 1
       for (const id of bucket) {
         const doc = this.docs.get(id)
         if (!doc) continue
         const tf = doc.terms.get(term) ?? 0
         const denominator = tf + K1 * (1 - B + B * (doc.length / Math.max(avgLength, 1)))
-        const score = idf * ((tf * (K1 + 1)) / Math.max(denominator, 1e-9))
+        const score = termWeight * idf * ((tf * (K1 + 1)) / Math.max(denominator, 1e-9))
         scores.set(id, (scores.get(id) ?? 0) + score)
         const set = matched.get(id) ?? new Set<string>()
         set.add(term)
@@ -151,7 +169,23 @@ export class TextIndex {
       }
     }
 
+    // Drop ultra-weak tail hits caused by one low-IDF single CJK char when
+    // multi-char/Latin terms exist (keeps meaningful single-char matches like
+    // rare content chars while eliminating "护照/汽车" false positives).
     return [...scores.entries()]
+      .filter(([id, score]) => {
+        if (!hasSpecificTerm) return true
+        const hitTerms = matched.get(id)
+        if (!hitTerms || hitTerms.size === 0) return score >= 5
+        let hasSpecific = false
+        for (const t of hitTerms) {
+          if (!isSingleCjk(t)) {
+            hasSpecific = true
+            break
+          }
+        }
+        return hasSpecific || score >= 1.6
+      })
       .map(([id, score]) => ({
         id,
         score,

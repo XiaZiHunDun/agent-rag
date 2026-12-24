@@ -240,3 +240,25 @@ test("touchAccess increments facts.accessCount without changing updatedAt", asyn
   assert.equal(persisted?.facts?.accessCount, 2)
   assert.equal(persisted?.updatedAt, "2026-11-01T00:00:00Z")
 })
+
+test("Chinese stopwords and weak single-char overlap do not cause false positives on unrelated queries", async () => {
+  const store = new InMemoryTextStore()
+  const scope = { scope: "user" as const, ownerId: "u1" }
+  await store.upsert(
+    createMemoryRecord({
+      id: "pref-pnpm",
+      ...scope,
+      kind: "preference",
+      title: "包管理器",
+      text: "我平时开发项目使用 pnpm",
+      source: { kind: "manual", ref: "test", client: "test" },
+      confidence: 0.9,
+    }),
+  )
+
+  const unrelated = await store.search({ scope, text: "我的护照号码是多少", limit: 5 })
+  assert.equal(unrelated.length, 0)
+
+  const related = await store.search({ scope, text: "我平时用什么包管理器", limit: 5 })
+  assert.equal(related[0]?.record.id, "pref-pnpm")
+})
