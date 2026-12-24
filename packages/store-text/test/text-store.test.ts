@@ -262,3 +262,36 @@ test("Chinese stopwords and weak single-char overlap do not cause false positive
   const related = await store.search({ scope, text: "我平时用什么包管理器", limit: 5 })
   assert.equal(related[0]?.record.id, "pref-pnpm")
 })
+
+test("query-side synonym expansion recalls paraphrased preferences without hurting exact hits", async () => {
+  const store = new InMemoryTextStore()
+  const scope = { scope: "user" as const, ownerId: "u1" }
+  await store.upsert(
+    createMemoryRecord({
+      id: "pref-allergy",
+      ...scope,
+      kind: "preference",
+      title: "过敏原",
+      text: "对海鲜严重过敏，虾蟹贝类一律不能碰",
+      source: { kind: "manual", ref: "test", client: "test" },
+      confidence: 0.9,
+    }),
+  )
+  await store.upsert(
+    createMemoryRecord({
+      id: "pref-milk",
+      ...scope,
+      kind: "preference",
+      title: "乳糖不耐受",
+      text: "喝纯牛奶会拉肚子，饮品需要换燕麦奶",
+      source: { kind: "manual", ref: "test", client: "test" },
+      confidence: 0.9,
+    }),
+  )
+
+  const dining = await store.search({ scope, text: "周末聚餐点菜有什么忌口", limit: 5 })
+  assert.equal(dining[0]?.record.id, "pref-allergy")
+
+  const coffee = await store.search({ scope, text: "帮我买拿铁要注意什么", limit: 5 })
+  assert.equal(coffee[0]?.record.id, "pref-milk")
+})

@@ -21,6 +21,48 @@ const CJK_STOPWORDS = new Set([
   "平时", "现在", "目前", "一般", "通常", "如果", "时候", "应该", "需要", "是否", "有没有",
 ])
 
+/**
+ * Lightweight domain synonym groups for query-side expansion (M4).
+ * Expanded terms receive a lower weight (0.45) so exact lexical matches always
+ * outrank synonym hits, and only multi-char / Latin tokens are expanded so
+ * negative-sample false positives stay flat.
+ */
+const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ["忌口", "过敏", "海鲜", "饮食", "点菜", "聚餐", "餐厅"],
+  ["拿铁", "咖啡", "饮品", "牛奶", "乳糖", "燕麦奶"],
+  ["风格", "篇幅", "简短", "长篇大论", "表达", "回答", "行文"],
+  ["操作系统", "系统", "linux", "ubuntu", "宿主机", "发行版"],
+  ["生产", "线上", "发布", "重启", "审批", "权限", "上线"],
+  ["深夜", "晚上", "夜间", "睡觉", "作息", "告警", "免打扰"],
+  ["依赖", "第三方", "外部", "npm", "原生", "重型"],
+  ["验收", "交付", "测试", "新鲜", "纪律"],
+  ["git", "分支", "main", "提交", "工作流", "仓库"],
+  ["github", "海外", "托管", "网络", "代理", "连通", "超时"],
+  ["重构", "演进", "拆片", "小步", "改动", "独立"],
+  ["阅读", "读物", "小说", "书", "科幻"],
+]
+
+const EXPANDED_TERM_WEIGHT = 0.45
+
+function expandQueryTerms(normalizedQuery: string, baseTerms: readonly string[]): Map<string, number> {
+  const weights = new Map<string, number>()
+  const hasSpecific = baseTerms.some((term) => !isSingleCjk(term))
+  for (const term of baseTerms) {
+    weights.set(term, hasSpecific && isSingleCjk(term) ? 0.25 : 1)
+  }
+  for (const group of SYNONYM_GROUPS) {
+    const matched = group.some((word) => normalizedQuery.includes(word))
+    if (!matched) continue
+    for (const word of group) {
+      for (const token of tokenize(word)) {
+        if (isSingleCjk(token) || CJK_STOPWORDS.has(token)) continue
+        if (!weights.has(token)) weights.set(token, EXPANDED_TERM_WEIGHT)
+      }
+    }
+  }
+  return weights
+}
+
 function isSingleCjk(term: string): boolean {
   return term.length === 1 && /[\u3400-\u9fff]/.test(term)
 }
@@ -131,8 +173,9 @@ export class TextIndex {
     const rawTerms = [...new Set(tokenize(queryText))]
     if (rawTerms.length === 0) return []
     const filteredTerms = rawTerms.filter((term) => !CJK_STOPWORDS.has(term))
-    const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms
-    const hasSpecificTerm = terms.some((term) => !isSingleCjk(term))
+    const baseTerms = filteredTerms.length > 0 ? filteredTerms : rawTerms
+    const termWeights = expandQueryTerms(normalizedQuery, baseTerms)
+    const hasSpecificTerm = [...termWeights.keys()].some((term) => !isSingleCjk(term))
 
     const total = this.docs.size
     if (total === 0) return []
@@ -140,13 +183,11 @@ export class TextIndex {
     const scores = new Map<string, number>()
     const matched = new Map<string, Set<string>>()
 
-    for (const term of terms) {
+    for (const [term, termWeight] of termWeights) {
       const bucket = this.postings.get(term)
       if (!bucket || bucket.size === 0) continue
       const df = bucket.size
       const idf = Math.log(1 + (total - df + 0.5) / (df + 0.5))
-      // Dampen single CJK character hits when multi-char or Latin terms exist.
-      const termWeight = hasSpecificTerm && isSingleCjk(term) ? 0.25 : 1
       for (const id of bucket) {
         const doc = this.docs.get(id)
         if (!doc) continue
