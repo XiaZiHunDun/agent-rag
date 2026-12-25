@@ -583,6 +583,50 @@ test("recall trims and deduplicates kinds and tags over HTTP", async () => {
   }
 })
 
+test("remember environment kind requires project scope and probe facts", async () => {
+  const app = await startServer()
+  try {
+    const projectId = "22222222-2222-2222-2222-222222222222"
+    const ok = await fetch(`${app.baseUrl}/v1/remember`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        scope: "project",
+        projectId,
+        kind: "environment",
+        title: "dsh-wfxm.package-manager",
+        text: "pnpm",
+        facts: {
+          probe: "package-manager",
+          verification: "match",
+          observedAt: "2026-12-25T00:00:00.000Z",
+          fingerprint: "fp1",
+        },
+        client: "dsh-wfxm",
+      }),
+    })
+    assert.equal(ok.status, 200)
+    const { record } = (await ok.json()) as { record: { kind: string; projectId: string } }
+    assert.equal(record.kind, "environment")
+    assert.equal(record.projectId, projectId)
+
+    const bad = await fetch(`${app.baseUrl}/v1/remember`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        kind: "environment",
+        title: "x",
+        text: "y",
+      }),
+    })
+    assert.equal(bad.status, 400)
+  } finally {
+    await app.close()
+  }
+})
+
 test("remember trims and deduplicates tags over HTTP", async () => {
   const app = await startServer()
   try {

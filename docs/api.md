@@ -982,7 +982,7 @@ JSONL 每一行是一个完整的 `MemoryRecord` JSON 对象：记录按 `id` �
 | `scope` | `user` 或 `project` |
 | `ownerId` | 所属用户；project scope 下为工作区/租户 owner |
 | `projectId` | project scope 必填；user scope 必须省略 |
-| `kind` | `profile` / `preference` / `relationship` / `commitment` / `decision` / `convention` / `recipe` / `issue` / `task_summary` / `note` |
+| `kind` | `profile` / `preference` / `relationship` / `commitment` / `decision` / `convention` / `recipe` / `issue` / `task_summary` / `note` / `environment`（仅 `scope=project`，`facts` 须含 `probe` / `verification` / `observedAt` / `fingerprint`） |
 | `title` / `text` | 标题（≤200 字符）与可检索正文（≤20000 字符） |
 | `source` | 来源对象，至少含 `kind`、`ref`，可选 `client`、`version`、`excerpt` |
 | `confidence` | 0..1 的置信度 |

@@ -84,6 +84,7 @@ const KIND_TO_TYPE: Readonly<Record<string, string>> = {
   issue: "bug",
   task_summary: "fact",
   note: "fact",
+  environment: "fact",
 }
 
 const DAY_MS = 86_400_000

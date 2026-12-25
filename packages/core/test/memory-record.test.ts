@@ -56,6 +56,40 @@ test("project scope requires projectId, user scope forbids it", () => {
   )
 })
 
+test("environment kind requires project scope and probe facts", () => {
+  const probeFacts = {
+    probe: "package-manager",
+    verification: "match" as const,
+    observedAt: "2026-12-25T00:00:00.000Z",
+    fingerprint: "abc123",
+    subject: "dsh-wfxm",
+    predicate: "package-manager",
+  }
+  const record = createMemoryRecord({
+    scope: "project",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    kind: "environment",
+    title: "dsh-wfxm.package-manager",
+    text: "pnpm",
+    facts: probeFacts,
+    source: { kind: "manual", ref: "probe:1", client: "dsh-wfxm" },
+  })
+  assert.equal(record.kind, "environment")
+  assert.deepEqual(validateMemoryRecord(record), [])
+  assert.throws(
+    () =>
+      createMemoryRecord({
+        ...base,
+        kind: "environment",
+        title: "bad",
+        text: "bad",
+        facts: probeFacts,
+      }),
+    (error: unknown) => error instanceof MemoryValidationError,
+  )
+})
+
 test("rejects invalid confidence, dates and kinds", () => {
   assert.throws(
     () => createMemoryRecord({ ...base, confidence: 1.4 }),

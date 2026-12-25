@@ -17,6 +17,7 @@ export type MemoryKind =
   | "issue"
   | "task_summary"
   | "note"
+  | "environment"
 
 /** Runtime list of every valid kind; keep in sync with `MemoryKind` above. */
 export const MEMORY_KINDS = [
@@ -30,7 +31,19 @@ export const MEMORY_KINDS = [
   "issue",
   "task_summary",
   "note",
+  "environment",
 ] as const satisfies readonly MemoryKind[]
+
+/** Probe outcome stored on `kind=environment` records (dsh-wfxm gateFact; docs/36 A.4.1). */
+export const ENVIRONMENT_VERIFICATIONS = ["match", "unverified"] as const
+export type EnvironmentVerification = (typeof ENVIRONMENT_VERIFICATIONS)[number]
+
+const ENVIRONMENT_FACT_KEYS = [
+  "probe",
+  "verification",
+  "observedAt",
+  "fingerprint",
+] as const
 
 export type MemorySensitivity = "normal" | "private" | "secret"
 
@@ -166,6 +179,37 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function environmentKindIssues(value: Record<string, unknown>): string[] {
+  const issues: string[] = []
+  if (value["scope"] !== "project") {
+    issues.push("environment kind requires scope=project")
+  }
+  if (!isNonEmptyString(value["projectId"])) {
+    issues.push("environment kind requires projectId")
+  }
+  const facts = value["facts"]
+  if (!isPlainObject(facts)) {
+    issues.push("environment kind requires facts object with probe evidence")
+    return issues
+  }
+  for (const key of ENVIRONMENT_FACT_KEYS) {
+    if (!isNonEmptyString(facts[key])) {
+      issues.push(`environment facts.${key} is required`)
+    }
+  }
+  const verification = facts["verification"]
+  if (
+    !isNonEmptyString(verification) ||
+    !(ENVIRONMENT_VERIFICATIONS as readonly string[]).includes(verification)
+  ) {
+    issues.push(`environment facts.verification must be ${ENVIRONMENT_VERIFICATIONS.join(" or ")}`)
+  }
+  if (!isIsoDate(facts["observedAt"])) {
+    issues.push("environment facts.observedAt must be an ISO date")
+  }
+  return issues
+}
+
 /** Validate unknown JSON into a MemoryRecord; returns a list of issues. */
 export function validateMemoryRecord(value: unknown): readonly string[] {
   const issues: string[] = []
@@ -187,6 +231,11 @@ export function validateMemoryRecord(value: unknown): readonly string[] {
   }
 
   if (!KINDS.has(value["kind"] as MemoryKind)) issues.push("kind is invalid")
+
+  const kind = value["kind"] as MemoryKind
+  if (kind === "environment") {
+    issues.push(...environmentKindIssues(value))
+  }
 
   const title = value["title"]
   if (!isNonEmptyString(title)) {
