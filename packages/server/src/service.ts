@@ -13,6 +13,7 @@ import {
   compactFacts,
   createMemoryFeedback,
   createMemoryRecord,
+  findActiveSlotConflicts,
   DEFAULT_CONTEXT_MAX_CHARS,
   FeedbackValidationError,
   InMemoryProjectionCheckpointStore,
@@ -793,6 +794,19 @@ export class AgentRagService {
 
   async stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats> {
     return this.client.stats(options)
+  }
+
+  /** O2 audit: multiple active records sharing kind+title in one scope (read-only). */
+  async auditConflicts(request: {
+    readonly ownerId?: string
+    readonly limit?: number
+  } = {}): Promise<ReturnType<typeof findActiveSlotConflicts>> {
+    const ownerId = this.requireOwner(request.ownerId)
+    const all = await this.store.listAll()
+    return findActiveSlotConflicts(all, {
+      ownerId,
+      maxGroups: request.limit ?? 20,
+    })
   }
 
   async get(id: string): Promise<MemoryRecord | null> {

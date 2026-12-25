@@ -366,6 +366,35 @@ SDK 提供对应的 `AgentRagHttpClient.listForgotten`、`markExpired` 与 `rest
 旧版本状态变为 `superseded` 且 `reason` 为 `revised:<newId>`。SDK 提供对应的
 `AgentRagHttpClient.history` 与 `revise`。
 
+### GET /v1/audit/conflicts
+
+只读 O2 体检：在同一 `ownerId` 下，找出多个 **可注入**（`confirmed` 或 legacy 无 status）
+记录共享 **同一 scope + kind + title** 的槽位。不自动 supersede。
+
+| 参数 | 说明 |
+| --- | --- |
+| `ownerId` | 与写接口一致；配置 token 时可省略（用服务端默认 owner） |
+| `limit` | 最多返回多少组冲突（默认 20） |
+
+响应示例：
+
+```json
+{
+  "scanned": 120,
+  "groups": [
+    {
+      "scope": "user",
+      "ownerId": "user_me",
+      "kind": "preference",
+      "title": "回复风格",
+      "recordIds": ["rec-a", "rec-b"]
+    }
+  ]
+}
+```
+
+`candidate` / `superseded` 记录不参与扫描。供 dsh-wfxm `mem_health` 与巡检拉取。
+
 ### GET /v1/stats
 
 默认只返回 `total` 与 `byScope`：

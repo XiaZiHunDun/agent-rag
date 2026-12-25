@@ -1204,3 +1204,34 @@ test("POST /v1/recall forwards trackAccess and rankBy=salience and validates bot
   }
 })
 
+test("GET /v1/audit/conflicts lists same-slot active duplicates for owner", async () => {
+  const app = await startServer()
+  try {
+    await app.service.remember({
+      ownerId: "user-1",
+      scope: "user",
+      kind: "preference",
+      title: "回复风格",
+      text: "简洁",
+    })
+    await app.service.remember({
+      ownerId: "user-1",
+      scope: "user",
+      kind: "preference",
+      title: "回复风格",
+      text: "详细",
+    })
+    const response = await fetch(`${app.baseUrl}/v1/audit/conflicts?ownerId=user-1`)
+    assert.equal(response.status, 200)
+    const body = (await response.json()) as {
+      scanned: number
+      groups: Array<{ kind: string; title: string; recordIds: string[] }>
+    }
+    assert.equal(body.scanned, 2)
+    assert.equal(body.groups.length, 1)
+    assert.equal(body.groups[0]?.recordIds.length, 2)
+  } finally {
+    await app.close()
+  }
+})
+

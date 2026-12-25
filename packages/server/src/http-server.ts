@@ -376,6 +376,18 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "GET" && path === "/v1/audit/conflicts") {
+          const requestedOwner = queryString(url.searchParams, "ownerId")
+          assertOwner(requestedOwner, ownerId)
+          const resolvedOwner = requestedOwner ?? ownerId
+          const limit = queryLimit(url.searchParams)
+          const report = await service.auditConflicts({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(limit === undefined ? {} : { limit }),
+          })
+          sendJson(response, 200, report)
+          return
+        }
         if (request.method === "GET" && path === "/v1/stats") {
           const byKind = queryBoolean(url.searchParams, "byKind")
           const bySource = queryBoolean(url.searchParams, "bySource")
