@@ -438,6 +438,14 @@ function mergeSessionProfile(
 
 /** Reject a non-integer or too-small context budget instead of clamping it. */
 function validateInjectionRequest(request: ServiceInjectionRequest): void {
+  if (request.excludeRecordIds !== undefined) {
+    if (
+      !Array.isArray(request.excludeRecordIds)
+      || request.excludeRecordIds.some((id) => typeof id !== "string")
+    ) {
+      throw new AgentRagRequestError("excludeRecordIds must be an array of strings")
+    }
+  }
   if (request.maxChars === undefined) return
   if (
     typeof request.maxChars !== "number" ||

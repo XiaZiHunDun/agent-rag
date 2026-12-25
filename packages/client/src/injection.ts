@@ -43,6 +43,8 @@ export async function searchVisible(
 export interface MemoryInjectionRequest {
   readonly ownerId: string
   readonly projectId?: string
+  /** Record ids already injected this turn (e.g. butler desk recall); omitted from text. */
+  readonly excludeRecordIds?: readonly string[]
   /** Current task goal; also used as the recall query. */
   readonly goal: string
   /** Changed / relevant file paths, appended to the recall query. */
@@ -75,16 +77,29 @@ function buildQuery(request: MemoryInjectionRequest): string {
  * User memory is always seeded with the pinned profile/preferences so a
  * personal assistant keeps a consistent persona even for unrelated tasks.
  */
+function withoutExcluded(
+  hits: readonly MemoryHit[],
+  exclude: ReadonlySet<string>,
+): readonly MemoryHit[] {
+  if (exclude.size === 0) return hits
+  return hits.filter((hit) => !exclude.has(hit.record.id))
+}
+
 export async function collectInjection(
   store: TextMemoryStore,
   request: MemoryInjectionRequest,
 ): Promise<MemoryInjectionResult> {
   const query = buildQuery(request)
+  const exclude = new Set(
+    (request.excludeRecordIds ?? [])
+      .map((id) => id.trim())
+      .filter((id) => id !== ""),
+  )
   const includeSensitive = request.includeSensitive ?? false
   const now = request.now === undefined ? {} : { now: request.now }
   const userScope = { scope: "user" as const, ownerId: request.ownerId }
 
-  const [pinned, userMatched, projectHits] = await Promise.all([
+  const [pinnedRaw, userMatchedRaw, projectHitsRaw] = await Promise.all([
     searchVisible(store, {
       scope: userScope,
       text: "",
@@ -112,6 +127,10 @@ export async function collectInjection(
         }, false)
       : Promise.resolve([] as readonly MemoryHit[]),
   ])
+
+  const pinned = withoutExcluded(pinnedRaw, exclude)
+  const userMatched = withoutExcluded(userMatchedRaw, exclude)
+  const projectHits = withoutExcluded(projectHitsRaw, exclude)
 
   const seen = new Set(pinned.map((hit) => hit.record.id))
   const userHits = [...pinned, ...userMatched.filter((hit) => !seen.has(hit.record.id))]

@@ -75,7 +75,8 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
   "goal": "修复登录超时",
   "files": ["src/gateway/timeout.ts"],
   "maxChars": 2500,
-  "includeSensitive": false
+  "includeSensitive": false,
+  "excludeRecordIds": ["rec_already_in_butler_turn"]
 }
 ```
 

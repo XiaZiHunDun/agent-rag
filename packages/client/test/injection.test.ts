@@ -129,3 +129,23 @@ test("returns an empty block for an unknown user", async () => {
   assert.equal(result.text, "")
   assert.equal(result.entries.length, 0)
 })
+
+test("excludeRecordIds removes records already injected in the butler turn", async () => {
+  const store = await seed()
+  const full = await collectInjection(store, {
+    ownerId: "user-1",
+    projectId: "prj_1",
+    goal: "发布分支怎么走",
+  })
+  const pref = full.userHits.find((hit) => hit.record.title === "回复风格")
+  assert.ok(pref !== undefined)
+  const trimmed = await collectInjection(store, {
+    ownerId: "user-1",
+    projectId: "prj_1",
+    goal: "发布分支怎么走",
+    excludeRecordIds: [pref.record.id],
+  })
+  assert.ok(full.text.includes("先结论，后细节"))
+  assert.ok(!trimmed.text.includes("先结论，后细节"))
+  assert.ok(trimmed.entries.every((entry) => entry.id !== pref.record.id))
+})
