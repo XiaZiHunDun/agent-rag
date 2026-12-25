@@ -25,6 +25,7 @@ const KIND_LABELS: Readonly<Record<MemoryKind, string>> = {
   commitment: "承诺",
   decision: "决策",
   convention: "约定",
+  environment: "环境",
   recipe: "方法",
   issue: "问题",
   task_summary: "任务",
