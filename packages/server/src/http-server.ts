@@ -490,6 +490,9 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
             ...(optionalBoolean(body, "includeSensitive") === undefined
               ? {}
               : { includeSensitive: optionalBoolean(body, "includeSensitive") }),
+            ...(optionalStringArray(body, "excludeRecordIds") === undefined
+              ? {}
+              : { excludeRecordIds: optionalStringArray(body, "excludeRecordIds") }),
           })
           sendJson(response, 200, result)
           return

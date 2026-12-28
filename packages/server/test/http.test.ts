@@ -740,6 +740,49 @@ test("context validates maxChars as an integer >= 200", async () => {
   }
 })
 
+test("context excludes desk-injected record ids (excludeRecordIds)", async () => {
+  const app = await startServer()
+  try {
+    const remember = async (title: string, text: string) => {
+      const response = await fetch(`${app.baseUrl}/v1/remember`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", scope: "user", kind: "preference", title, text }),
+      })
+      assert.equal(response.status, 200)
+      return ((await response.json()) as { record: { id: string } }).record.id
+    }
+    const first = await remember("tone", "tone: concise replies")
+    const second = await remember("format", "format: short markdown")
+    const inject = (excluded?: unknown) => fetch(`${app.baseUrl}/v1/context`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        goal: "tone format concise replies short markdown",
+        maxChars: 4000,
+        ...(excluded === undefined ? {} : { excludeRecordIds: excluded }),
+      }),
+    })
+    const all = (await (await inject()).json()) as { userHits: { record: { id: string } }[] }
+    const allIds = all.userHits.map((hit) => hit.record.id)
+    assert.ok(allIds.includes(first))
+    assert.ok(allIds.includes(second))
+
+    const omitted = (await (await inject([first])).json()) as {
+      userHits: { record: { id: string } }[]
+    }
+    const omittedIds = omitted.userHits.map((hit) => hit.record.id)
+    assert.ok(!omittedIds.includes(first))
+    assert.ok(omittedIds.includes(second))
+
+    const invalid = await inject("not-an-array")
+    assert.equal(invalid.status, 400)
+  } finally {
+    await app.close()
+  }
+})
+
 test("remember rejects invalid kind and sensitivity with HTTP 400", async () => {
   const app = await startServer()
   try {
