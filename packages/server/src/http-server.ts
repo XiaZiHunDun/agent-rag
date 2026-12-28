@@ -498,6 +498,52 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "POST" && path === "/v1/assemble/butler") {
+          let limits:
+            | { maxChars?: number; maxRecords?: number; sessionSnippets?: number }
+            | undefined
+          const rawLimits = body["limits"]
+          if (rawLimits !== undefined) {
+            if (typeof rawLimits !== "object" || rawLimits === null || Array.isArray(rawLimits)) {
+              throw new HttpError(400, "limits must be an object")
+            }
+            const rec = rawLimits as Record<string, unknown>
+            const numberField = (key: string): number | undefined => {
+              const value = rec[key]
+              if (value === undefined) return undefined
+              if (typeof value !== "number" || !Number.isFinite(value)) {
+                throw new HttpError(400, `limits.${key} must be a number`)
+              }
+              return value
+            }
+            const maxChars = numberField("maxChars")
+            const maxRecords = numberField("maxRecords")
+            const sessionSnippets = numberField("sessionSnippets")
+            limits = {
+              ...(maxChars === undefined ? {} : { maxChars }),
+              ...(maxRecords === undefined ? {} : { maxRecords }),
+              ...(sessionSnippets === undefined ? {} : { sessionSnippets }),
+            }
+          }
+          const result = await service.assembleButler({
+            ...(optionalString(body, "ownerId") === undefined
+              ? {}
+              : { ownerId: optionalString(body, "ownerId") }),
+            ...(optionalString(body, "projectId") === undefined
+              ? {}
+              : { projectId: optionalString(body, "projectId") }),
+            ...(optionalString(body, "threadId") === undefined
+              ? {}
+              : { threadId: optionalString(body, "threadId") }),
+            ...(optionalString(body, "query") === undefined
+              ? {}
+              : { query: optionalString(body, "query") }),
+            ...(limits === undefined ? {} : { limits }),
+          })
+          sendJson(response, 200, result)
+          return
+        }
+
         if (request.method === "POST" && path === "/v1/recall") {
           const recall: RecallRequest = {
             ...(optionalString(body, "ownerId") === undefined
@@ -765,6 +811,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
 
         if (
           path === "/v1/context" ||
+          path === "/v1/assemble/butler" ||
           path === "/v1/recall" ||
           path === "/v1/remember" ||
           path === "/v1/tasks/report" ||

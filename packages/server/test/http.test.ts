@@ -783,6 +783,68 @@ test("context excludes desk-injected record ids (excludeRecordIds)", async () =>
   }
 })
 
+test("assemble/butler returns pinned user preference plus project slice within limits", async () => {
+  const app = await startServer()
+  try {
+    const remember = async (payload: Record<string, unknown>) => {
+      const response = await fetch(`${app.baseUrl}/v1/remember`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", ...payload }),
+      })
+      assert.equal(response.status, 200)
+    }
+    await remember({ scope: "user", kind: "preference", title: "回复风格", text: "先结论后细节" })
+    await remember({
+      scope: "project",
+      projectId: "proj-butler",
+      kind: "convention",
+      title: "发布约定",
+      text: "发布前跑 verify-docs",
+    })
+    const response = await fetch(`${app.baseUrl}/v1/assemble/butler`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ownerId: "user-1",
+        projectId: "proj-butler",
+        threadId: "thread-1",
+        query: "发布约定",
+        limits: { maxChars: 800, maxRecords: 2, sessionSnippets: 2 },
+      }),
+    })
+    assert.equal(response.status, 200)
+    const body = (await response.json()) as {
+      slices: { recordId: string; kind: string; scope: string; title: string; text: string }[]
+      degraded: boolean
+    }
+    assert.equal(body.degraded, false)
+    assert.ok(body.slices.length <= 2)
+    assert.ok(body.slices.some((slice) => slice.kind === "preference" && slice.scope === "user"))
+    assert.ok(body.slices.some((slice) => slice.kind === "convention" && slice.scope === "project"))
+
+    const emptyQuery = await fetch(`${app.baseUrl}/v1/assemble/butler`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerId: "user-1", query: "" }),
+    })
+    assert.equal(emptyQuery.status, 200)
+    const pinned = (await emptyQuery.json()) as { slices: { kind: string }[] }
+    assert.ok(pinned.slices.some((slice) => slice.kind === "preference"))
+
+    for (const limits of [{ maxChars: 10 }, { maxRecords: 0 }, { maxChars: "800" }]) {
+      const invalid = await fetch(`${app.baseUrl}/v1/assemble/butler`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownerId: "user-1", limits }),
+      })
+      assert.equal(invalid.status, 400, JSON.stringify(limits))
+    }
+  } finally {
+    await app.close()
+  }
+})
+
 test("remember rejects invalid kind and sensitivity with HTTP 400", async () => {
   const app = await startServer()
   try {

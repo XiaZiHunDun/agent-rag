@@ -84,6 +84,38 @@ export interface ServiceInjectionRequest extends Omit<MemoryInjectionRequest, "o
   readonly ownerId?: string
 }
 
+export interface ButlerAssembleLimits {
+  readonly maxChars?: number
+  readonly maxRecords?: number
+  /** Reserved for hosts that append session snippets locally; agent-rag does not own session turns. */
+  readonly sessionSnippets?: number
+}
+
+export interface ButlerAssembleRequest {
+  readonly ownerId?: string
+  readonly projectId?: string
+  readonly threadId?: string
+  readonly query?: string
+  readonly limits?: ButlerAssembleLimits
+}
+
+export interface ButlerAssembleSlice {
+  readonly recordId: string
+  readonly kind: MemoryKind
+  readonly scope: MemoryRecord["scope"]
+  readonly title: string
+  readonly text: string
+  readonly source: MemoryRecord["source"]
+  readonly updatedAt: string
+}
+
+export interface ButlerAssembleResult {
+  readonly slices: readonly ButlerAssembleSlice[]
+  readonly degraded: false
+  readonly usedChars: number
+  readonly truncated: boolean
+}
+
 export interface ForgetRequest {
   readonly ownerId?: string
   readonly projectId?: string
@@ -648,6 +680,55 @@ export class AgentRagService {
     validateInjectionRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
     return this.client.inject({ ...request, ownerId })
+  }
+
+  /**
+   * Butler short context (docs/36 §10.2): pinned user profile/preferences plus
+   * goal-matched user/project slices, capped by maxChars and maxRecords.
+   * Session snippets stay on the host (ops.sqlite `session_turns`).
+   */
+  async assembleButler(request: ButlerAssembleRequest): Promise<ButlerAssembleResult> {
+    const maxChars = request.limits?.maxChars ?? 800
+    const maxRecords = request.limits?.maxRecords ?? 5
+    if (!Number.isInteger(maxChars) || maxChars < MIN_CONTEXT_MAX_CHARS) {
+      throw new AgentRagRequestError(
+        `limits.maxChars must be an integer >= ${MIN_CONTEXT_MAX_CHARS}`,
+      )
+    }
+    if (!Number.isInteger(maxRecords) || maxRecords < 1 || maxRecords > MAX_MEMORY_LIMIT) {
+      throw new AgentRagRequestError(
+        `limits.maxRecords must be an integer between 1 and ${MAX_MEMORY_LIMIT}`,
+      )
+    }
+    const ownerId = this.requireOwner(request.ownerId)
+    const query = typeof request.query === "string" ? request.query.trim() : ""
+    const projectId = typeof request.projectId === "string" && request.projectId.trim() !== ""
+      ? request.projectId
+      : undefined
+    const result = await this.client.inject({
+      ownerId,
+      ...(projectId === undefined ? {} : { projectId }),
+      goal: query,
+      maxChars,
+      pinnedLimit: Math.min(3, maxRecords),
+      userLimit: maxRecords,
+      projectLimit: maxRecords,
+    })
+    const slices: ButlerAssembleSlice[] = result.entries.slice(0, maxRecords).map((entry) => ({
+      recordId: entry.id,
+      kind: entry.kind,
+      scope: entry.scope,
+      title: entry.title,
+      text: entry.text,
+      source: entry.source,
+      updatedAt: entry.updatedAt,
+    }))
+    return {
+      slices,
+      degraded: false,
+      usedChars: result.usedChars,
+      truncated: result.truncated || result.entries.length > slices.length,
+    }
   }
 
   async recall(request: RecallRequest): Promise<readonly MemoryHit[]> {
