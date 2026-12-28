@@ -796,7 +796,7 @@ export class AgentRagService {
     return this.client.stats(options)
   }
 
-  /** O2 audit: multiple active records sharing kind+title in one scope (read-only). */
+  /** O2 audit: multiple active records sharing a slot (facts subject+predicate, else kind+title) in one scope (read-only). */
   async auditConflicts(request: {
     readonly ownerId?: string
     readonly limit?: number

@@ -1,4 +1,4 @@
-import type { MemoryKind, MemoryRecord, MemoryScope } from "./memory-record.ts"
+import type { MemoryFacts, MemoryKind, MemoryRecord, MemoryScope } from "./memory-record.ts"
 
 export interface ActiveSlotConflictGroup {
   readonly scope: MemoryScope
@@ -29,8 +29,28 @@ function isExpiredAt(record: MemoryRecord, nowMs: number): boolean {
 }
 
 /**
+ * Structured slot when `facts` carries a subject/predicate pair (e.g.
+ * `kind=environment` probe evidence). Returns null so callers fall back to the
+ * display title.
+ */
+function factsSlot(facts: MemoryFacts | undefined): { key: string; label: string } | null {
+  if (facts === undefined) return null
+  const subject = facts["subject"]
+  const predicate = facts["predicate"]
+  if (typeof subject !== "string" || subject.trim().length === 0) return null
+  if (typeof predicate !== "string" || predicate.trim().length === 0) return null
+  const trimmedSubject = subject.trim()
+  const trimmedPredicate = predicate.trim()
+  return {
+    key: `facts\0${trimmedSubject.toLowerCase()}\0${trimmedPredicate.toLowerCase()}`,
+    label: `${trimmedSubject}.${trimmedPredicate}`,
+  }
+}
+
+/**
  * O2 read-only audit: multiple injectable records in the same scope sharing
- * kind + title (same display slot). Does not mutate or pick a winner.
+ * kind + subject/predicate when `facts` provides them, otherwise kind + title
+ * (same display slot). Does not mutate or pick a winner.
  * Records whose validity window already closed (validTo <= now) are expired,
  * not active, matching recall's default filtering.
  */
@@ -52,7 +72,10 @@ export function findActiveSlotConflicts(
     const scopeKey = record.scope === "project"
       ? `project:${record.projectId ?? ""}`
       : `user:${record.ownerId}`
-    const slotKey = `${scopeKey}\0${record.kind}\0${record.title.trim().toLowerCase()}`
+    const slot = factsSlot(record.facts)
+    const slotKey = slot === null
+      ? `${scopeKey}\0${record.kind}\0title\0${record.title.trim().toLowerCase()}`
+      : `${scopeKey}\0${record.kind}\0${slot.key}`
     const bucket = buckets.get(slotKey) ?? []
     bucket.push(record)
     buckets.set(slotKey, bucket)
@@ -66,7 +89,7 @@ export function findActiveSlotConflicts(
       ownerId: first.ownerId,
       ...(first.projectId === undefined ? {} : { projectId: first.projectId }),
       kind: first.kind,
-      title: first.title,
+      title: factsSlot(first.facts)?.label ?? first.title,
       recordIds: bucket.map((item) => item.id).sort(),
     })
     if (groups.length >= maxGroups) break
