@@ -61,3 +61,37 @@ test("findActiveSlotConflicts ignores superseded and candidate records", () => {
   assert.equal(report.scanned, 1)
   assert.equal(report.groups.length, 0)
 })
+
+test("findActiveSlotConflicts ignores records whose validTo has passed", () => {
+  const base = {
+    scope: "user" as const,
+    ownerId: "owner-1",
+    kind: "preference" as const,
+    title: "tone",
+    source: { kind: "manual" as const, ref: "t" },
+  }
+  const report = findActiveSlotConflicts([
+    createMemoryRecord({ ...base, text: "old", validTo: "2026-12-01T00:00:00.000Z" }),
+    createMemoryRecord({ ...base, text: "new" }),
+    createMemoryRecord({
+      scope: "user",
+      ownerId: "owner-1",
+      kind: "preference",
+      title: "future",
+      text: "a",
+      source: { kind: "manual", ref: "t" },
+      validTo: "2027-01-01T00:00:00.000Z",
+    }),
+    createMemoryRecord({
+      scope: "user",
+      ownerId: "owner-1",
+      kind: "preference",
+      title: "future",
+      text: "b",
+      source: { kind: "manual", ref: "t" },
+    }),
+  ], { ownerId: "owner-1", now: "2026-12-28T00:00:00.000Z" })
+  assert.equal(report.groups.length, 1)
+  assert.equal(report.groups[0]?.title, "future")
+  assert.equal(report.groups[0]?.recordIds.length, 2)
+})

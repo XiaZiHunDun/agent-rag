@@ -20,18 +20,30 @@ function isActiveInjectable(record: MemoryRecord): boolean {
   return true
 }
 
+/** A record retired via `supersedes` keeps its status but closes `validTo`. */
+function isExpiredAt(record: MemoryRecord, nowMs: number): boolean {
+  if (record.validTo === undefined) return false
+  const validToMs = Date.parse(record.validTo)
+  if (Number.isNaN(validToMs)) return false
+  return validToMs <= nowMs
+}
+
 /**
  * O2 read-only audit: multiple injectable records in the same scope sharing
  * kind + title (same display slot). Does not mutate or pick a winner.
+ * Records whose validity window already closed (validTo <= now) are expired,
+ * not active, matching recall's default filtering.
  */
 export function findActiveSlotConflicts(
   records: readonly MemoryRecord[],
-  options?: { ownerId?: string; maxGroups?: number },
+  options?: { ownerId?: string; maxGroups?: number; now?: string },
 ): ActiveSlotConflictReport {
   const maxGroups = options?.maxGroups ?? 50
   const ownerFilter = options?.ownerId
+  const nowMs = Date.parse(options?.now ?? new Date().toISOString())
   const active = records.filter((record) => {
     if (!isActiveInjectable(record)) return false
+    if (isExpiredAt(record, nowMs)) return false
     if (ownerFilter !== undefined && record.ownerId !== ownerFilter) return false
     return true
   })
