@@ -11,6 +11,16 @@ agent-rag 支持三种接入方式，同一份数据可同时被多个助手读�
 | 项目 | 优先传 `remoteUrl`；只传 `localPath` 时默认只按 path 别名解析，配置 `--project-root` 后服务端才会读取 `.git/config` 的 origin |
 | 数据目录 | 多助手共用时只让一个 `serve` 持有 `--data-dir`，其余助手一律 `mcp --remote`；stdio MCP 各持独立快照，共写同一目录会互相覆盖 |
 
+### 多助手并发写
+
+同一个 `serve` 进程内，`AgentRagService` 的所有写操作（`remember` / `revise` /
+`reportTask` / `reportSession` / `import` / `forget` / `restore` / `compact` /
+`expire` / `feedback`）经过进程内写队列串行执行，多个助手通过 HTTP 或 MCP 同时写入时
+不会出现读改写交错（例如并发 revise 只有一条成功、另一条返回 400；并发导入同一 JSONL
+只有一次计入 imported，其余 skipped）。`remember` 在同一槽位（`scope+kind+facts.subject+predicate`，
+否则 `scope+kind+title`）已有同内容 active 记录时复用原记录，保证重试幂等；同槽不同内容不会
+被静默覆盖，仍由 O2 多 active 审计报告。跨进程不要共用同一个 SQLite 正本（单写者约定）。
+
 ## 1. 嵌入式（WFXM 现有方式）
 
 与 Node 同进程时直接使用 SDK，无需起服务：
