@@ -693,6 +693,27 @@ export class AgentRagService {
   private readonly defaultProjectId?: string
   private readonly projectRoots?: readonly string[]
   private readonly clock: () => string
+  /**
+   * docs/36 #7: single-writer queue for this serve process. Multiple
+   * assistants hit the same HTTP/MCP service concurrently; serializing
+   * read-modify-write mutations avoids revision forks, lost imports and
+   * interleaved supersede/retire chains.
+   */
+  private writeQueue: Promise<void> = Promise.resolve()
+
+  private async runWrite<T>(operation: () => Promise<T> | T): Promise<T> {
+    const previous = this.writeQueue
+    let release!: () => void
+    this.writeQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await previous
+    try {
+      return await operation()
+    } finally {
+      release()
+    }
+  }
 
   constructor(options: AgentRagServiceOptions) {
     this.store = options.store
@@ -828,81 +849,85 @@ export class AgentRagService {
       ...(request.validFrom === undefined ? {} : { validFrom: request.validFrom }),
       ...(request.validTo === undefined ? {} : { validTo: request.validTo }),
     })
-    await this.client.remember(record)
+    await this.runWrite(() => this.client.remember(record))
     return record
   }
 
   async reportTask(request: TaskReportRequest): Promise<ReportResult> {
     validateTaskReportRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
-    const projectId = await this.resolveProjectId(request)
-    const occurredAt = request.occurredAt ?? this.clock()
-    const client = request.client ?? this.defaultClient
-    const event: ProjectionEvent = {
-      id: `${projectId}:${request.taskId}:${occurredAt}`,
-      type: taskEventType(request.status),
-      occurredAt,
-      source: { kind: "task_result", ref: request.taskId, client },
-      payload: {
-        taskId: request.taskId,
+    return this.runWrite(async () => {
+      const projectId = await this.resolveProjectId(request)
+      const occurredAt = request.occurredAt ?? this.clock()
+      const client = request.client ?? this.defaultClient
+      const event: ProjectionEvent = {
+        id: `${projectId}:${request.taskId}:${occurredAt}`,
+        type: taskEventType(request.status),
+        occurredAt,
+        source: { kind: "task_result", ref: request.taskId, client },
+        payload: {
+          taskId: request.taskId,
+          projectId,
+          goal: request.goal,
+          summary: request.summary,
+          status: request.status,
+          ...(request.changedFiles === undefined ? {} : { changedFiles: request.changedFiles }),
+          ...(request.tests === undefined ? {} : { tests: request.tests }),
+          ...(request.items === undefined ? {} : { items: request.items }),
+        },
+      }
+      const report = await this.client.project("task-result", [event], {
+        scope: { scope: "project", ownerId, projectId },
+        now: occurredAt,
+      })
+      return {
         projectId,
-        goal: request.goal,
-        summary: request.summary,
-        status: request.status,
-        ...(request.changedFiles === undefined ? {} : { changedFiles: request.changedFiles }),
-        ...(request.tests === undefined ? {} : { tests: request.tests }),
-        ...(request.items === undefined ? {} : { items: request.items }),
-      },
-    }
-    const report = await this.client.project("task-result", [event], {
-      scope: { scope: "project", ownerId, projectId },
-      now: occurredAt,
+        written: report.written,
+        recordIds: report.records.map((record) => record.id),
+        issues: report.issues,
+      }
     })
-    return {
-      projectId,
-      written: report.written,
-      recordIds: report.records.map((record) => record.id),
-      issues: report.issues,
-    }
   }
 
   async reportSession(request: SessionReportRequest): Promise<ReportResult> {
     validateSessionReportRequest(request)
     const ownerId = this.requireOwner(request.ownerId)
-    const occurredAt = request.occurredAt ?? this.clock()
-    const client = request.client ?? this.defaultClient
-    const existingProfile = await this.store.get(
-      stableMemoryId({
-        scope: "user",
-        ownerId,
-        kind: "profile",
-        source: { kind: "assistant_session", ref: request.sessionId },
-        dedupeKey: "user-profile",
-      }),
-    )
-    const profile = mergeSessionProfile(request.profile, existingProfile?.facts)
-    const event: ProjectionEvent = {
-      id: `assistant-session:${ownerId}:${request.sessionId}:${occurredAt}`,
-      type: "assistant.session.summarized",
-      occurredAt,
-      source: { kind: "assistant_session", ref: request.sessionId, client },
-      payload: {
-        userId: ownerId,
-        sessionId: request.sessionId,
-        summary: request.summary,
-        ...(profile === undefined ? {} : { profile }),
-        ...(request.facts === undefined ? {} : { facts: request.facts }),
-      },
-    }
-    const report = await this.client.project("butler-session", [event], {
-      scope: { scope: "user", ownerId },
-      now: occurredAt,
+    return this.runWrite(async () => {
+      const occurredAt = request.occurredAt ?? this.clock()
+      const client = request.client ?? this.defaultClient
+      const existingProfile = await this.store.get(
+        stableMemoryId({
+          scope: "user",
+          ownerId,
+          kind: "profile",
+          source: { kind: "assistant_session", ref: request.sessionId },
+          dedupeKey: "user-profile",
+        }),
+      )
+      const profile = mergeSessionProfile(request.profile, existingProfile?.facts)
+      const event: ProjectionEvent = {
+        id: `assistant-session:${ownerId}:${request.sessionId}:${occurredAt}`,
+        type: "assistant.session.summarized",
+        occurredAt,
+        source: { kind: "assistant_session", ref: request.sessionId, client },
+        payload: {
+          userId: ownerId,
+          sessionId: request.sessionId,
+          summary: request.summary,
+          ...(profile === undefined ? {} : { profile }),
+          ...(request.facts === undefined ? {} : { facts: request.facts }),
+        },
+      }
+      const report = await this.client.project("butler-session", [event], {
+        scope: { scope: "user", ownerId },
+        now: occurredAt,
+      })
+      return {
+        written: report.written,
+        recordIds: report.records.map((record) => record.id),
+        issues: report.issues,
+      }
     })
-    return {
-      written: report.written,
-      recordIds: report.records.map((record) => record.id),
-      issues: report.issues,
-    }
   }
 
   async resolveProject(locator: ProjectLocator): Promise<ProjectIdentity> {
@@ -943,12 +968,14 @@ export class AgentRagService {
     content: string,
     options: { readonly force?: boolean } = {},
   ): Promise<MemoryImportResult> {
-    try {
-      return await importJsonlIntoStore(this.store, content, options)
-    } catch (error) {
-      if (error instanceof AgentRagRequestError) throw error
-      throw new AgentRagRequestError(error instanceof Error ? error.message : String(error))
-    }
+    return this.runWrite(async () => {
+      try {
+        return await importJsonlIntoStore(this.store, content, options)
+      } catch (error) {
+        if (error instanceof AgentRagRequestError) throw error
+        throw new AgentRagRequestError(error instanceof Error ? error.message : String(error))
+      }
+    })
   }
 
   /** O2 audit: multiple active records sharing a slot (facts subject+predicate, else kind+title) in one scope (read-only). */
@@ -1097,7 +1124,7 @@ export class AgentRagService {
     const scope: MemoryScopeRef = request.projectId
       ? { scope: "project", ownerId, projectId: request.projectId }
       : { scope: "user", ownerId }
-    return this.client.forget(scope)
+    return this.runWrite(() => this.client.forget(scope))
   }
 
   /**
@@ -1114,62 +1141,64 @@ export class AgentRagService {
     )
     const maxChars = validateCompactMaxChars(fields["maxChars"])
     const apply = validateCompactApply(fields["apply"])
-    const scope: MemoryScopeRef =
-      projectId === undefined
-        ? { scope: "user", ownerId }
-        : { scope: "project", ownerId, projectId }
-    const subject = scopeKey(scope)
-    const facts: CompactFact[] = []
-    const sourceRecords = new Map<string, MemoryRecord>()
-    const factCounts = new Map<string, number>()
-    for (const record of await this.store.listAll()) {
-      if (!recordMatchesScope(record, scope)) continue
-      if (record.status === "candidate" || record.status === "superseded") continue
-      if (record.facts === undefined) continue
-      const entries = Object.entries(record.facts)
-      if (entries.length === 0) continue
-      sourceRecords.set(record.id, record)
-      factCounts.set(record.id, entries.length)
-      for (const [predicate, value] of entries) {
-        facts.push({
-          subject,
-          predicate,
-          value,
-          recordId: record.id,
-          ...(record.status === undefined ? {} : { status: record.status }),
-          updatedAt: record.updatedAt,
-        })
+    return this.runWrite(async () => {
+      const scope: MemoryScopeRef =
+        projectId === undefined
+          ? { scope: "user", ownerId }
+          : { scope: "project", ownerId, projectId }
+      const subject = scopeKey(scope)
+      const facts: CompactFact[] = []
+      const sourceRecords = new Map<string, MemoryRecord>()
+      const factCounts = new Map<string, number>()
+      for (const record of await this.store.listAll()) {
+        if (!recordMatchesScope(record, scope)) continue
+        if (record.status === "candidate" || record.status === "superseded") continue
+        if (record.facts === undefined) continue
+        const entries = Object.entries(record.facts)
+        if (entries.length === 0) continue
+        sourceRecords.set(record.id, record)
+        factCounts.set(record.id, entries.length)
+        for (const [predicate, value] of entries) {
+          facts.push({
+            subject,
+            predicate,
+            value,
+            recordId: record.id,
+            ...(record.status === undefined ? {} : { status: record.status }),
+            updatedAt: record.updatedAt,
+          })
+        }
       }
-    }
-    const result = compactFacts(facts, maxChars)
-    let supersededIds: readonly string[] = []
-    if (apply) {
-      const droppedCounts = new Map<string, number>()
-      for (const fact of result.dropped) {
-        const recordId = fact.recordId
-        if (typeof recordId !== "string") continue
-        droppedCounts.set(recordId, (droppedCounts.get(recordId) ?? 0) + 1)
+      const result = compactFacts(facts, maxChars)
+      let supersededIds: readonly string[] = []
+      if (apply) {
+        const droppedCounts = new Map<string, number>()
+        for (const fact of result.dropped) {
+          const recordId = fact.recordId
+          if (typeof recordId !== "string") continue
+          droppedCounts.set(recordId, (droppedCounts.get(recordId) ?? 0) + 1)
+        }
+        const updates: MemoryRecord[] = []
+        const ids: string[] = []
+        for (const [recordId, totalCount] of factCounts) {
+          if ((droppedCounts.get(recordId) ?? 0) !== totalCount) continue
+          const record = sourceRecords.get(recordId)
+          if (record === undefined) continue
+          ids.push(recordId)
+          updates.push({ ...record, status: "superseded" })
+        }
+        if (updates.length > 0) await this.store.upsertMany(updates)
+        supersededIds = ids
       }
-      const updates: MemoryRecord[] = []
-      const ids: string[] = []
-      for (const [recordId, totalCount] of factCounts) {
-        if ((droppedCounts.get(recordId) ?? 0) !== totalCount) continue
-        const record = sourceRecords.get(recordId)
-        if (record === undefined) continue
-        ids.push(recordId)
-        updates.push({ ...record, status: "superseded" })
+      return {
+        summary: result.summary,
+        total: facts.length,
+        kept: result.kept.length,
+        dropped: result.dropped.length,
+        applied: apply,
+        supersededIds,
       }
-      if (updates.length > 0) await this.store.upsertMany(updates)
-      supersededIds = ids
-    }
-    return {
-      summary: result.summary,
-      total: facts.length,
-      kept: result.kept.length,
-      dropped: result.dropped.length,
-      applied: apply,
-      supersededIds,
-    }
+    })
   }
 
   /**
@@ -1193,56 +1222,62 @@ export class AgentRagService {
       now,
       ...(ttlDays === undefined ? {} : { ttlDays }),
     }
-    if (projectId !== undefined) {
-      return this.store.markExpired({
-        ...options,
-        scope: { scope: "project", ownerId, projectId },
-      })
-    }
+    return this.runWrite(async () => {
+      if (projectId !== undefined) {
+        return this.store.markExpired({
+          ...options,
+          scope: { scope: "project", ownerId, projectId },
+        })
+      }
 
-    const projectIds = new Set<string>()
-    for (const record of await this.store.listAll()) {
-      if (record.ownerId !== ownerId || record.scope !== "project") continue
-      if (record.projectId !== undefined) projectIds.add(record.projectId)
-    }
-    const expired: ForgottenFact[] = [
-      ...(await this.store.markExpired({
-        ...options,
-        scope: { scope: "user", ownerId },
-      })),
-    ]
-    for (const id of [...projectIds].sort()) {
-      expired.push(
+      const projectIds = new Set<string>()
+      for (const record of await this.store.listAll()) {
+        if (record.ownerId !== ownerId || record.scope !== "project") continue
+        if (record.projectId !== undefined) projectIds.add(record.projectId)
+      }
+      const expired: ForgottenFact[] = [
         ...(await this.store.markExpired({
           ...options,
-          scope: { scope: "project", ownerId, projectId: id },
+          scope: { scope: "user", ownerId },
         })),
-      )
-    }
-    return expired
+      ]
+      for (const id of [...projectIds].sort()) {
+        expired.push(
+          ...(await this.store.markExpired({
+            ...options,
+            scope: { scope: "project", ownerId, projectId: id },
+          })),
+        )
+      }
+      return expired
+    })
   }
 
   /** Delete one record by its global id; returns 0 when the id is unknown. */
   async forgetRecord(id: string): Promise<number> {
     const recordId = id.trim()
     if (!recordId) throw new AgentRagRequestError("id is required")
-    const record = await this.store.get(recordId)
-    if (!record) return 0
-    await this.store.delete(recordId)
-    return 1
+    return this.runWrite(async () => {
+      const record = await this.store.get(recordId)
+      if (!record) return 0
+      await this.store.delete(recordId)
+      return 1
+    })
   }
 
   /** Delete every record whose `source.client` matches, across all scopes. */
   async forgetBySource(source: string): Promise<number> {
     const client = source.trim()
     if (!client) throw new AgentRagRequestError("source is required")
-    const matches = (await this.store.listAll()).filter(
-      (record) => record.source?.client === client,
-    )
-    for (const record of matches) {
-      await this.store.delete(record.id)
-    }
-    return matches.length
+    return this.runWrite(async () => {
+      const matches = (await this.store.listAll()).filter(
+        (record) => record.source?.client === client,
+      )
+      for (const record of matches) {
+        await this.store.delete(record.id)
+      }
+      return matches.length
+    })
   }
 
   /** List restorable superseded records for one owner (optionally a project). */
@@ -1285,26 +1320,29 @@ export class AgentRagService {
     if (typeof this.store.restore !== "function") {
       throw new Error("store does not support restore")
     }
+    const restoreStore = this.store.restore
 
     // store.restore works on global ids, so verify ownership and the optional
     // project boundary before handing the batch over. Unknown ids remain a
     // no-op so callers can safely retry a partially restored list.
-    for (const id of ids) {
-      const record = await this.store.get(id)
-      if (record === null) continue
-      if (record.ownerId !== ownerId) {
-        throw new AgentRagRequestError(`id belongs to another owner: ${id}`)
+    return this.runWrite(async () => {
+      for (const id of ids) {
+        const record = await this.store.get(id)
+        if (record === null) continue
+        if (record.ownerId !== ownerId) {
+          throw new AgentRagRequestError(`id belongs to another owner: ${id}`)
+        }
+        if (
+          projectId !== undefined &&
+          (record.scope !== "project" || record.projectId !== projectId)
+        ) {
+          throw new AgentRagRequestError(
+            `id does not belong to project ${projectId}: ${id}`,
+          )
+        }
       }
-      if (
-        projectId !== undefined &&
-        (record.scope !== "project" || record.projectId !== projectId)
-      ) {
-        throw new AgentRagRequestError(
-          `id does not belong to project ${projectId}: ${id}`,
-        )
-      }
-    }
-    return this.store.restore(ids, this.clock())
+      return restoreStore.call(this.store, ids, this.clock())
+    })
   }
 
   /** Return one record's revision chain, oldest first. */
@@ -1342,25 +1380,28 @@ export class AgentRagService {
     if (typeof this.store.revise !== "function") {
       throw new Error("store does not support revise")
     }
+    const reviseStore = this.store.revise
 
-    const record = await this.store.get(id)
-    if (record === null) {
-      throw new AgentRagRequestError(`memory record not found: ${id}`)
-    }
-    this.assertRecordAccess(record, ownerId, projectId)
-    if (record.status === "superseded") {
-      throw new AgentRagRequestError(`cannot revise superseded record: ${id}`)
-    }
+    return this.runWrite(async () => {
+      const record = await this.store.get(id)
+      if (record === null) {
+        throw new AgentRagRequestError(`memory record not found: ${id}`)
+      }
+      this.assertRecordAccess(record, ownerId, projectId)
+      if (record.status === "superseded") {
+        throw new AgentRagRequestError(`cannot revise superseded record: ${id}`)
+      }
 
-    const issues = validateMemoryRecord({ ...record, ...patch })
-    if (issues.length > 0) {
-      throw new AgentRagRequestError(`invalid patch: ${issues.join("; ")}`)
-    }
-    const revision = await this.store.revise(id, patch)
-    if (revision === null) {
-      throw new AgentRagRequestError(`memory record not found: ${id}`)
-    }
-    return revision
+      const issues = validateMemoryRecord({ ...record, ...patch })
+      if (issues.length > 0) {
+        throw new AgentRagRequestError(`invalid patch: ${issues.join("; ")}`)
+      }
+      const revision = await reviseStore.call(this.store, id, patch)
+      if (revision === null) {
+        throw new AgentRagRequestError(`memory record not found: ${id}`)
+      }
+      return revision
+    })
   }
 
   private validateRecordId(id: unknown): string {
@@ -1488,11 +1529,13 @@ export class AgentRagService {
         `at most ${MAX_FEEDBACK_BATCH} feedback events per request`,
       )
     }
-    const entries: MemoryFeedback[] = []
-    for (const [index, item] of requests.entries()) {
-      entries.push(await this.feedbackEntry(item, index))
-    }
-    return this.store.addFeedback(entries)
+    return this.runWrite(async () => {
+      const entries: MemoryFeedback[] = []
+      for (const [index, item] of requests.entries()) {
+        entries.push(await this.feedbackEntry(item, index))
+      }
+      return this.store.addFeedback(entries)
+    })
   }
 
   async listFeedback(request: FeedbackListRequest = {}): Promise<readonly MemoryFeedback[]> {
