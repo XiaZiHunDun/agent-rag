@@ -48,6 +48,20 @@ function factsSlot(facts: MemoryFacts | undefined): { key: string; label: string
 }
 
 /**
+ * Canonical slot key shared by O2 audit and multi-assistant write handling:
+ * scope + kind + facts subject/predicate when present, otherwise kind + title.
+ */
+export function activeSlotKey(record: MemoryRecord): string {
+  const scopeKey = record.scope === "project"
+    ? `project:${record.projectId ?? ""}`
+    : `user:${record.ownerId}`
+  const slot = factsSlot(record.facts)
+  return slot === null
+    ? `${scopeKey}\0${record.kind}\0title\0${record.title.trim().toLowerCase()}`
+    : `${scopeKey}\0${record.kind}\0${slot.key}`
+}
+
+/**
  * O2 read-only audit: multiple injectable records in the same scope sharing
  * kind + subject/predicate when `facts` provides them, otherwise kind + title
  * (same display slot). Does not mutate or pick a winner.
@@ -69,13 +83,7 @@ export function findActiveSlotConflicts(
   })
   const buckets = new Map<string, MemoryRecord[]>()
   for (const record of active) {
-    const scopeKey = record.scope === "project"
-      ? `project:${record.projectId ?? ""}`
-      : `user:${record.ownerId}`
-    const slot = factsSlot(record.facts)
-    const slotKey = slot === null
-      ? `${scopeKey}\0${record.kind}\0title\0${record.title.trim().toLowerCase()}`
-      : `${scopeKey}\0${record.kind}\0${slot.key}`
+    const slotKey = activeSlotKey(record)
     const bucket = buckets.get(slotKey) ?? []
     bucket.push(record)
     buckets.set(slotKey, bucket)

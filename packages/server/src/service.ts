@@ -13,6 +13,7 @@ import {
   compactFacts,
   createMemoryFeedback,
   createMemoryRecord,
+  activeSlotKey,
   findActiveSlotConflicts,
   buildRankingProfile,
   DEFAULT_CONTEXT_MAX_CHARS,
@@ -849,8 +850,28 @@ export class AgentRagService {
       ...(request.validFrom === undefined ? {} : { validFrom: request.validFrom }),
       ...(request.validTo === undefined ? {} : { validTo: request.validTo }),
     })
-    await this.runWrite(() => this.client.remember(record))
-    return record
+    return this.runWrite(async () => {
+      // docs/36 #7: concurrent assistants may write the same slot with the
+      // same content; inside the write queue reuse the existing active record
+      // so duplicate retries stay idempotent. Different content is left for
+      // O2 multi-active auditing (never silently auto-resolved here).
+      if (request.supersedes === undefined) {
+        const nowMs = Date.parse(this.clock())
+        const existing = (await this.store.listAll()).find((candidate) =>
+          candidate.id !== record.id
+          && activeSlotKey(candidate) === activeSlotKey(record)
+          && (candidate.status === undefined || candidate.status === "confirmed")
+          && (candidate.validTo === undefined
+            || !Number.isFinite(Date.parse(candidate.validTo))
+            || Date.parse(candidate.validTo) > nowMs)
+          && candidate.title.trim().toLowerCase() === record.title.trim().toLowerCase()
+          && candidate.text.trim() === record.text.trim()
+          && JSON.stringify(candidate.facts ?? {}) === JSON.stringify(record.facts ?? {}))
+        if (existing !== undefined) return existing
+      }
+      await this.client.remember(record)
+      return record
+    })
   }
 
   async reportTask(request: TaskReportRequest): Promise<ReportResult> {

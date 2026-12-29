@@ -74,6 +74,44 @@ test("concurrent imports of the same JSONL are idempotent", async () => {
   assert.equal((await store.listAll()).length, 1)
 })
 
+test("concurrent same-slot identical writes reuse one active record", async () => {
+  const store = new InMemoryTextStore()
+  const service = makeService(store)
+  const request = {
+    ownerId: "user-1",
+    projectId: "proj-1",
+    kind: "preference" as const,
+    title: "owner.response_style",
+    text: "回复简短一点",
+  }
+  const [a, b] = await Promise.all([
+    service.remember({ ...request, client: "assistant-a" }),
+    service.remember({ ...request, client: "assistant-b" }),
+  ])
+  assert.equal(a.id, b.id)
+  assert.equal((await store.listAll()).length, 1)
+})
+
+test("concurrent same-slot different writes persist and are surfaced by O2 audit", async () => {
+  const store = new InMemoryTextStore()
+  const service = makeService(store)
+  const request = {
+    ownerId: "user-1",
+    projectId: "proj-1",
+    kind: "preference" as const,
+    title: "owner.response_style",
+  }
+  await Promise.all([
+    service.remember({ ...request, text: "回复简短一点", client: "assistant-a" }),
+    service.remember({ ...request, text: "回复详细一点", client: "assistant-b" }),
+  ])
+  const all = await store.listAll()
+  assert.equal(all.length, 2)
+  const conflicts = await service.auditConflicts({ ownerId: "user-1" })
+  assert.equal(conflicts.groups.length, 1)
+  assert.equal(conflicts.groups[0]?.recordIds.length, 2)
+})
+
 test("concurrent writes from multiple assistants all persist", async () => {
   const store = new InMemoryTextStore()
   const service = makeService(store)
