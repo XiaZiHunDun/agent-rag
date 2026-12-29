@@ -130,8 +130,9 @@ SDK 的 `AgentRagHttpClient.health()` 把 `total` 标为可选，调用方需自
 不传 `projectId` 时检索 user scope，传入则检索 project scope。响应 `{ "hits": MemoryHit[] }`。
 `status="candidate"` 的记录（会话投影出的推断事实）默认不返回；只有显式传
 `includeCandidates: true`（复盘 / 维护用途）才会出现在结果里，`includeCandidates`
-必须是布尔值，否则返回 `400`。`rankBy` 可选 `"score"`（默认，纯检索分）或
-`"salience"`（按置信度 × 时间衰减 × 访问计数重排），非法值返回 `400`；`trackAccess`
+必须是布尔值，否则返回 `400`。`rankBy` 可选 `"score"`（默认，纯检索分）、
+`"salience"`（按置信度 × 时间衰减 × 访问计数重排）或 `"feedback"`（按
+`检索分 × ranking_profile 权重`重排；先扩大候选再截断，非法值返回 `400`）；`trackAccess`
 为 `true` 时召回命中后递增对应记录的 `facts.accessCount`（默认 `false`，非布尔值返回 `400`）。
 
 过滤参数会由 service 统一校验与归一：`limit` 必须是 1..50 的整数，
@@ -511,6 +512,24 @@ SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `
 ```json
 { "total": 3, "byAction": { "shown": 1, "adopted": 2 }, "bySurface": { "recall": 2, "inject": 1 } }
 ```
+
+### GET /v1/ranking-profile
+
+从反馈事件推导的只读排序画像（不写 `memory_records`）。可选查询参数 `ownerId`、`now`（ISO，
+用于确定性衰减/测试）。返回：
+
+```json
+{
+  "entries": [
+    { "recordId": "mem_a", "weight": 1.1, "net": 1, "shown": 0, "referenced": 0, "adopted": 1, "corrected": 0, "ignored": 0 }
+  ],
+  "weights": { "mem_a": 1.1 }
+}
+```
+
+权重规则：`adopted` +1、`referenced` +0.5、`corrected` -1、`ignored` -0.5、`shown` 0，
+按 90 天半衰期衰减；`weight = clamp(0.5, 1.5, 1 + 0.1 * net)`。`/v1/recall` 的
+`rankBy: "feedback"` 与 `assembleButler` / task inject 的排序共用这份画像（无反馈时顺序不变）。
 
 ### 状态码
 

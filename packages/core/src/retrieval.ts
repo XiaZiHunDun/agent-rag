@@ -39,9 +39,10 @@ export interface MemoryQuery {
   readonly limit?: number
   /**
    * Result ordering: `"score"` (default) keeps store relevance ordering;
-   * `"salience"` re-ranks candidates by salience before truncating to `limit`.
+   * `"salience"` re-ranks candidates by salience; `"feedback"` re-ranks by
+   * `score * ranking_profile weight` before truncating to `limit`.
    */
-  readonly rankBy?: "score" | "salience"
+  readonly rankBy?: "score" | "salience" | "feedback"
   /**
    * Accumulate access counts for returned records when the store supports
    * `touchAccess`. Does not affect score or result ordering.

@@ -8,8 +8,11 @@ import type {
   TextMemoryStore,
 } from "@agent-rag/core"
 import {
+  MAX_FEEDBACK_LIMIT,
   MAX_MEMORY_LIMIT,
   buildMemoryContext,
+  buildRankingProfile,
+  rankHitsByFeedback,
   resolveLimit,
   type MemoryContextResult,
 } from "@agent-rag/core"
@@ -98,13 +101,16 @@ export async function collectInjection(
   const includeSensitive = request.includeSensitive ?? false
   const now = request.now === undefined ? {} : { now: request.now }
   const userScope = { scope: "user" as const, ownerId: request.ownerId }
+  const pinnedLimit = request.pinnedLimit ?? 3
+  const userLimit = request.userLimit ?? 6
+  const projectLimit = request.projectLimit ?? 8
 
-  const [pinnedRaw, userMatchedRaw, projectHitsRaw] = await Promise.all([
+  const [pinnedRaw, userMatchedRaw, projectHitsRaw, feedback] = await Promise.all([
     searchVisible(store, {
       scope: userScope,
       text: "",
       kinds: PINNED_USER_KINDS,
-      limit: request.pinnedLimit ?? 3,
+      limit: Math.min(MAX_MEMORY_LIMIT, pinnedLimit * 2),
       includeSensitive,
       ...now,
     }, false),
@@ -112,7 +118,7 @@ export async function collectInjection(
       ? searchVisible(store, {
           scope: userScope,
           text: query,
-          limit: request.userLimit ?? 6,
+          limit: Math.min(MAX_MEMORY_LIMIT, userLimit * 2),
           includeSensitive,
           ...now,
         }, false)
@@ -121,16 +127,33 @@ export async function collectInjection(
       ? searchVisible(store, {
           scope: { scope: "project", ownerId: request.ownerId, projectId: request.projectId },
           text: query,
-          limit: request.projectLimit ?? 8,
+          limit: Math.min(MAX_MEMORY_LIMIT, projectLimit * 2),
           includeSensitive,
           ...now,
         }, false)
       : Promise.resolve([] as readonly MemoryHit[]),
+    store.listFeedback({ ownerId: request.ownerId, limit: MAX_FEEDBACK_LIMIT }),
   ])
+  const rankingProfile = buildRankingProfile(
+    feedback,
+    request.now === undefined ? {} : { now: request.now },
+  )
 
-  const pinned = withoutExcluded(pinnedRaw, exclude)
-  const userMatched = withoutExcluded(userMatchedRaw, exclude)
-  const projectHits = withoutExcluded(projectHitsRaw, exclude)
+  const pinned = rankHitsByFeedback(
+    withoutExcluded(pinnedRaw, exclude),
+    rankingProfile,
+    { limit: pinnedLimit },
+  )
+  const userMatched = rankHitsByFeedback(
+    withoutExcluded(userMatchedRaw, exclude),
+    rankingProfile,
+    { limit: userLimit },
+  )
+  const projectHits = rankHitsByFeedback(
+    withoutExcluded(projectHitsRaw, exclude),
+    rankingProfile,
+    { limit: projectLimit },
+  )
 
   const seen = new Set(pinned.map((hit) => hit.record.id))
   const userHits = [...pinned, ...userMatched.filter((hit) => !seen.has(hit.record.id))]
@@ -230,8 +253,8 @@ export interface RecallRequest {
   readonly includeExpired?: boolean
   /** Review mode: include unconfirmed candidates. Default false. */
   readonly includeCandidates?: boolean
-  /** Ranking mode: `"score"` (default) or `"salience"` (confidence * recency * accessCount). */
-  readonly rankBy?: "score" | "salience"
+  /** Ranking mode: `"score"` (default), `"salience"` (confidence * recency * accessCount) or `"feedback"` (score * ranking_profile weight). */
+  readonly rankBy?: "score" | "salience" | "feedback"
   /** When true, increment `facts.accessCount` for returned hits. Default false. */
   readonly trackAccess?: boolean
 }

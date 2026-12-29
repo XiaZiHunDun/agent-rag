@@ -9,6 +9,7 @@ import type {
   MemoryStoreStats,
   ProjectIdentity,
   ProjectLocator,
+  RankingProfile,
 } from "@agent-rag/core"
 import type {
   MemoryInjectionRequest,
@@ -149,6 +150,11 @@ export class AgentRagHttpClient {
       this.withOwner(request),
     )
     return result.hits
+  }
+
+  async rankingProfile(request: { readonly now?: string } = {}): Promise<RankingProfile> {
+    const query = request.now === undefined ? "" : `?now=${encodeURIComponent(request.now)}`
+    return this.call<RankingProfile>("GET", `/v1/ranking-profile${query}`)
   }
 
   async remember(request: RememberRequest): Promise<MemoryRecord> {

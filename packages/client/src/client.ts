@@ -1,7 +1,10 @@
 import {
+  MAX_FEEDBACK_LIMIT,
   MAX_MEMORY_LIMIT,
   assertSupersedeTargetsInScope,
+  buildRankingProfile,
   projectAndStore,
+  rankHitsByFeedback,
   rankHitsBySalience,
   resolveLimit,
   retireSupersededRecords,
@@ -107,6 +110,26 @@ export class AgentRagClient {
         now: query.now ?? new Date().toISOString(),
         limit,
       })
+    } else if (query.rankBy === "feedback") {
+      const limit = resolveLimit(query.limit)
+      const candidateQuery: MemoryQuery = {
+        ...query,
+        limit: Math.min(MAX_MEMORY_LIMIT, limit * 3),
+      }
+      const candidates = await searchVisible(
+        this.store,
+        candidateQuery,
+        query.includeCandidates === true,
+      )
+      const feedback = await this.store.listFeedback({
+        ownerId: query.scope.ownerId,
+        limit: MAX_FEEDBACK_LIMIT,
+      })
+      const profile = buildRankingProfile(
+        feedback,
+        query.now === undefined ? {} : { now: query.now },
+      )
+      hits = rankHitsByFeedback(candidates, profile, { limit })
     } else {
       hits = await searchVisible(this.store, query, query.includeCandidates === true)
     }

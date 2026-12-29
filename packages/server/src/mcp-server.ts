@@ -314,9 +314,9 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           .optional()
           .describe("Review mode: include unconfirmed candidate facts. Default false"),
         rankBy: z
-          .enum(["score", "salience"])
+          .enum(["score", "salience", "feedback"])
           .optional()
-          .describe('Ranking mode: "score" (default) or "salience" (confidence * recency * accessCount)'),
+          .describe('Ranking mode: "score" (default), "salience" (confidence * recency * accessCount) or "feedback" (score * ranking_profile weight)'),
         trackAccess: z
           .boolean()
           .optional()

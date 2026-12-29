@@ -419,6 +419,18 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           sendJson(response, 200, stats)
           return
         }
+        if (request.method === "GET" && path === "/v1/ranking-profile") {
+          const requestedOwner = queryString(url.searchParams, "ownerId")
+          assertOwner(requestedOwner, ownerId)
+          const resolvedOwner = requestedOwner ?? ownerId
+          const now = queryString(url.searchParams, "now")
+          const profile = await service.rankingProfile({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(now === undefined ? {} : { now }),
+          })
+          sendJson(response, 200, profile)
+          return
+        }
         if (request.method === "GET" && path === "/v1/forgotten") {
           const requestedOwner = queryString(url.searchParams, "ownerId")
           assertOwner(requestedOwner, ownerId)
@@ -834,6 +846,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/sessions/report" ||
           path === "/v1/feedback" ||
           path === "/v1/feedback/stats" ||
+          path === "/v1/ranking-profile" ||
           path === "/v1/forget" ||
           path === "/v1/forgotten" ||
           path === "/v1/expire" ||

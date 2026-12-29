@@ -206,16 +206,20 @@ retireSupersededRecords                  # 关闭被取代记录的 validTo
 `adopted`（被采纳）、`corrected`（被修正）、`ignored`（被忽略）。
 
 - **旁路存储**：反馈写入独立的表/集合（SQLite `memory_feedback`、Postgres
-  `agent_rag_feedback`、JSON snapshot `feedback[]`），不进入 FTS 索引，也不参与
-  排序打分；写反馈不会改变任何 `MemoryRecord`。
+  `agent_rag_feedback`、JSON snapshot `feedback[]`），不进入 FTS 索引，也不写入
+  `MemoryRecord`。
+- **ranking_profile（只读投影）**：`buildRankingProfile` 从反馈事件推导每条记录的
+  排序权重：`adopted` +1、`referenced` +0.5、`corrected` -1、`ignored` -0.5、
+  `shown` 0，按 90 天半衰期衰减，`weight = clamp(0.5, 1.5, 1 + 0.1 * net)`。
+  `/v1/recall` 的 `rankBy: "feedback"`、`assembleButler` 与 task inject 的排序共用
+  这份画像（无反馈时顺序不变）；可用 `GET /v1/ranking-profile` 查看。
 - **幂等**：同一 `id`（或同字段 + 同一 `occurredAt`）只保留一行，重复写入计入
   `duplicates`；自动重试应显式带 `occurredAt` 或 `id`。
 - **只对可召回记录反馈**：`candidate` 默认被召回/注入过滤，因此也不能收到反馈；
   必须先确认（重新写入 `status: confirmed`）再反馈。
 - **只按 owner 读**：列表与统计都带 `ownerId`，可选 `projectId`、`recordId`、
   `surface`、`action`、时间窗；`/v1/stats?byFeedback=1` 附带按 action/surface 的计数。
-- **用途**：评估注入命中率、发现长期被忽略的记忆，为后续排序调整提供证据。当前
-  版本只积累数据，不自动调整排序。
+- **用途**：评估注入命中率、发现长期被忽略的记忆，并通过 ranking_profile 调整排序。
 
 ## 10. 多端接入
 

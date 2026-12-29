@@ -14,9 +14,11 @@ import {
   createMemoryFeedback,
   createMemoryRecord,
   findActiveSlotConflicts,
+  buildRankingProfile,
   DEFAULT_CONTEXT_MAX_CHARS,
   FeedbackValidationError,
   InMemoryProjectionCheckpointStore,
+  MAX_FEEDBACK_LIMIT,
   MAX_MEMORY_LIMIT,
   MEMORY_KINDS,
   MIN_CONTEXT_MAX_CHARS,
@@ -45,6 +47,7 @@ import {
   type ProjectLocator,
   type ProjectRegistry,
   type ProjectionEvent,
+  type RankingProfile,
   type TextMemoryStore,
 } from "@agent-rag/core"
 import {
@@ -618,9 +621,10 @@ function normalizeRecallFilters(request: RecallRequest): NormalizedRecallFilters
   if (
     request.rankBy !== undefined &&
     request.rankBy !== "score" &&
-    request.rankBy !== "salience"
+    request.rankBy !== "salience" &&
+    request.rankBy !== "feedback"
   ) {
-    throw new AgentRagRequestError('rankBy must be "score" or "salience"')
+    throw new AgentRagRequestError('rankBy must be "score", "salience" or "feedback"')
   }
   if (request.trackAccess !== undefined && typeof request.trackAccess !== "boolean") {
     throw new AgentRagRequestError("trackAccess must be a boolean")
@@ -756,6 +760,13 @@ export class AgentRagService {
       usedChars: result.usedChars,
       truncated: result.truncated || result.entries.length > slices.length,
     }
+  }
+
+  /** Derived read-side ranking profile from recall/injection feedback. */
+  async rankingProfile(request: { ownerId?: string; now?: string } = {}): Promise<RankingProfile> {
+    const ownerId = this.requireOwner(request.ownerId)
+    const feedback = await this.store.listFeedback({ ownerId, limit: MAX_FEEDBACK_LIMIT })
+    return buildRankingProfile(feedback, request.now === undefined ? {} : { now: request.now })
   }
 
   async recall(request: RecallRequest): Promise<readonly MemoryHit[]> {
