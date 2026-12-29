@@ -472,6 +472,22 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           return
         }
 
+        if (request.method === "POST" && path === "/v1/audit/run") {
+          const requestedOwner = optionalString(body, "ownerId")
+          const resolvedOwner = requestedOwner ?? ownerId
+          const expiredDays = optionalNumber(body, "expiredDays")
+          const now = optionalString(body, "now")
+          const limit = optionalNumber(body, "limit")
+          const result = await service.auditRun({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(expiredDays === undefined ? {} : { expiredDays }),
+            ...(now === undefined ? {} : { now }),
+            ...(limit === undefined ? {} : { limit }),
+          })
+          sendJson(response, 200, result)
+          return
+        }
+
         if (request.method === "POST" && path === "/v1/context") {
           const result = await service.inject({
             ...(optionalString(body, "ownerId") === undefined
@@ -825,6 +841,7 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/history" ||
           path === "/v1/revise" ||
           path === "/v1/compact" ||
+          path === "/v1/audit/run" ||
           path === "/v1/projects/resolve"
         ) {
           sendJson(response, 405, { error: "method not allowed" })

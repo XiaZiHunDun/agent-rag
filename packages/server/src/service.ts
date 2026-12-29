@@ -116,6 +116,33 @@ export interface ButlerAssembleResult {
   readonly truncated: boolean
 }
 
+export type AuditCheck = "conflict" | "expired" | "no-source" | "orphan" | "stale"
+
+export interface AuditFinding {
+  readonly check: AuditCheck
+  readonly recordId: string
+  readonly kind: MemoryKind
+  readonly scope: MemoryRecord["scope"]
+  readonly title: string
+  readonly detail: string
+}
+
+export interface AuditRunRequest {
+  readonly ownerId?: string
+  readonly expiredDays?: number
+  readonly now?: string
+  readonly limit?: number
+}
+
+export interface AuditRunResult {
+  readonly checkedAt: string
+  readonly scanned: number
+  readonly status: "ok" | "warn"
+  readonly counts: Readonly<Record<AuditCheck, number>>
+  readonly findings: readonly AuditFinding[]
+  readonly probeUnavailable: number
+}
+
 export interface ForgetRequest {
   readonly ownerId?: string
   readonly projectId?: string
@@ -888,6 +915,130 @@ export class AgentRagService {
       ownerId,
       maxGroups: request.limit ?? 20,
     })
+  }
+
+  /**
+   * O2 five-class audit over active records in the caller's owner scope
+   * (docs/36 §10.2, stage 3): conflict / expired / no-source / orphan / stale.
+   * Read-only; never mutates or supersedes records.
+   */
+  async auditRun(request: AuditRunRequest = {}): Promise<AuditRunResult> {
+    const ownerId = this.requireOwner(request.ownerId)
+    const nowMs = request.now === undefined ? Date.now() : Date.parse(request.now)
+    if (!Number.isFinite(nowMs)) {
+      throw new AgentRagRequestError("now must be an ISO date")
+    }
+    const expiredDays = request.expiredDays ?? 90
+    if (!Number.isFinite(expiredDays) || expiredDays < 0) {
+      throw new AgentRagRequestError("expiredDays must be a non-negative number")
+    }
+    const limit = request.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new AgentRagRequestError("limit must be an integer between 1 and 200")
+    }
+    const nowIso = new Date(nowMs).toISOString()
+    const all = await this.store.listAll()
+    const ownerRecords = all.filter((record) => record.ownerId === ownerId)
+    const active = ownerRecords.filter(
+      (record) => record.status === undefined || record.status === "confirmed",
+    )
+    const findings: AuditFinding[] = []
+    const counts: Record<AuditCheck, number> = {
+      conflict: 0,
+      expired: 0,
+      "no-source": 0,
+      orphan: 0,
+      stale: 0,
+    }
+    const push = (check: AuditCheck, record: MemoryRecord, detail: string): void => {
+      if (counts[check] >= limit) return
+      counts[check] += 1
+      findings.push({
+        check,
+        recordId: record.id,
+        kind: record.kind,
+        scope: record.scope,
+        title: record.title,
+        detail,
+      })
+    }
+    const dayMs = 86_400_000
+    const ageDays = (iso: string): number => {
+      const parsed = Date.parse(iso)
+      return Number.isFinite(parsed) ? Math.max(0, (nowMs - parsed) / dayMs) : 0
+    }
+
+    const conflicts = findActiveSlotConflicts(ownerRecords, {
+      ownerId,
+      maxGroups: limit,
+      now: nowIso,
+    })
+    const activeById = new Map(active.map((record) => [record.id, record]))
+    for (const group of conflicts.groups) {
+      for (const recordId of group.recordIds) {
+        const record = activeById.get(recordId)
+        if (record === undefined) continue
+        push("conflict", record, `${group.recordIds.length} active records share slot ${group.title}`)
+      }
+    }
+
+    const projectIds = new Set((await this.registry.list()).map((project) => project.projectId))
+    let probeUnavailable = 0
+    for (const record of active) {
+      const validToMs = record.validTo === undefined ? Number.NaN : Date.parse(record.validTo)
+      const closed = Number.isFinite(validToMs) && validToMs <= nowMs
+      const base = record.validFrom ?? record.createdAt
+      const observedFact = record.facts?.["observedAt"]
+      const observed = typeof observedFact === "string" && Number.isFinite(Date.parse(observedFact))
+        ? observedFact
+        : record.updatedAt
+      if (closed || (ageDays(base) > expiredDays && ageDays(observed) > expiredDays)) {
+        push(
+          "expired",
+          record,
+          closed
+            ? `validTo ${record.validTo} already passed`
+            : `unconfirmed for more than ${expiredDays}d`,
+        )
+      }
+      if (record.confidence <= 0) {
+        push("no-source", record, "confidence is 0 (no confidence evidence)")
+      }
+      if (
+        record.scope === "project"
+        && (record.projectId === undefined
+          || (projectIds.size > 0 && !projectIds.has(record.projectId)))
+      ) {
+        push(
+          "orphan",
+          record,
+          record.projectId === undefined
+            ? "scope=project without projectId"
+            : `project ${record.projectId} is not registered`,
+        )
+      }
+      if (record.kind === "environment") {
+        const verification = record.facts?.["verification"]
+        if (verification !== "match") {
+          probeUnavailable += 1
+        } else if (
+          typeof observedFact === "string"
+          && Number.isFinite(Date.parse(observedFact))
+          && ageDays(observedFact) > expiredDays
+        ) {
+          push("stale", record, `environment observation older than ${expiredDays}d`)
+        }
+      }
+    }
+
+    return {
+      checkedAt: nowIso,
+      scanned: active.length,
+      status: findings.length === 0 ? "ok" : "warn",
+      counts,
+      findings,
+      probeUnavailable,
+    }
   }
 
   async get(id: string): Promise<MemoryRecord | null> {
