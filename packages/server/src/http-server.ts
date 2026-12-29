@@ -405,6 +405,34 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           })
           return
         }
+        if (request.method === "GET" && path === "/v1/export") {
+          const requestedOwner = queryString(url.searchParams, "ownerId")
+          assertOwner(requestedOwner, ownerId)
+          const resolvedOwner = requestedOwner ?? ownerId
+          const scopeRaw = queryString(url.searchParams, "scope")
+          if (scopeRaw !== undefined && scopeRaw !== "user" && scopeRaw !== "project") {
+            throw new HttpError(400, "scope must be user or project")
+          }
+          const result = await service.exportMemoryJsonl({
+            ...(resolvedOwner === undefined ? {} : { ownerId: resolvedOwner }),
+            ...(scopeRaw === undefined ? {} : { scope: scopeRaw }),
+          })
+          sendJson(response, 200, {
+            format: "agent-rag-memory-jsonl",
+            version: 1,
+            ...result,
+          })
+          return
+        }
+        if (request.method === "POST" && path === "/v1/import") {
+          const parsed = await readJson(request, Math.max(maxBodyBytes, 10_000_000))
+          const body = asObject(parsed)
+          const jsonl = requiredString(body, "jsonl")
+          const force = optionalBoolean(body, "force") === true
+          const result = await service.importMemoryJsonl(jsonl, { force })
+          sendJson(response, 200, result)
+          return
+        }
         if (request.method === "GET" && path === "/v1/feedback") {
           const events = await service.listFeedback(
             feedbackQueryFromUrl(url.searchParams, ownerId),
@@ -854,6 +882,8 @@ export function createHttpServer(options: HttpServerOptions): ReturnType<typeof 
           path === "/v1/history" ||
           path === "/v1/revise" ||
           path === "/v1/compact" ||
+          path === "/v1/export" ||
+          path === "/v1/import" ||
           path === "/v1/audit/run" ||
           path === "/v1/projects/resolve"
         ) {

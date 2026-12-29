@@ -25,7 +25,12 @@ import {
   withAgentMemoryMirror,
 } from "@agent-rag/store-text"
 import type { AgentMemoryMirror } from "@agent-rag/store-text"
-import { parseMemoryJsonl, serializeMemoryJsonl } from "./memory-jsonl.ts"
+import {
+  importMemoryRecords,
+  memoryRecordChecksum,
+  parseMemoryJsonl,
+  serializeMemoryJsonl,
+} from "./memory-jsonl.ts"
 import { migrateJsonToSqlite } from "./migrate.ts"
 import { runMcpServer } from "./mcp-server.ts"
 import { enrichProjectLocator } from "./project-discovery.ts"
@@ -1025,18 +1030,6 @@ async function commandExport(values: CliValues): Promise<void> {
   console.log(JSON.stringify({ exported: records.length, out: values.out }, null, 2))
 }
 
-/** Content checksum, falling back to a computed one for legacy records. */
-function contentChecksum(record: MemoryRecord): string {
-  return (
-    record.checksum ??
-    memoryChecksum({
-      title: record.title.trim(),
-      text: record.text.trim(),
-      ...(record.facts === undefined ? {} : { facts: record.facts }),
-    })
-  )
-}
-
 async function commandImport(values: CliValues): Promise<void> {
   if (!values.in) {
     throw new Error("import requires --in <path>")
@@ -1046,60 +1039,10 @@ async function commandImport(values: CliValues): Promise<void> {
   // anything, so a bad line leaves the target store untouched.
   const records = parseMemoryJsonl(content)
   const stores = await loadStores(values)
-
-  // A later line for the same id wins, matching the previous upsert behavior.
-  const byId = new Map<string, MemoryRecord>()
-  for (const record of records) byId.set(record.id, record)
-
-  const conflicts: {
-    readonly id: string
-    readonly existingChecksum: string
-    readonly incomingChecksum: string
-  }[] = []
-  const toWrite: MemoryRecord[] = []
-  let skipped = 0
-
-  // Compare against the target before writing anything: equal checksums are a
-  // duplicate import (skip), different checksums are a conflict (abort or, with
-  // --force, overwrite).
-  for (const record of byId.values()) {
-    const existing = await stores.store.get(record.id)
-    if (!existing) {
-      toWrite.push(record)
-      continue
-    }
-    const existingChecksum = contentChecksum(existing)
-    const incomingChecksum = contentChecksum(record)
-    if (existingChecksum === incomingChecksum) {
-      skipped += 1
-      continue
-    }
-    conflicts.push({ id: record.id, existingChecksum, incomingChecksum })
-    if (values.force) toWrite.push(record)
-  }
-
-  if (conflicts.length > 0 && !values.force) {
-    const sample = conflicts[0]!
-    throw new Error(
-      `import conflict: ${conflicts.length} record(s) already exist with a different checksum; ` +
-        `example: ${sample.id} (existing ${sample.existingChecksum}, ` +
-        `incoming ${sample.incomingChecksum}); use --force to overwrite`,
-    )
-  }
-
-  if (toWrite.length > 0) await stores.store.upsertMany(toWrite)
-
-  console.log(
-    JSON.stringify(
-      {
-        imported: byId.size - skipped - conflicts.length,
-        skipped,
-        overwritten: values.force ? conflicts.length : 0,
-      },
-      null,
-      2,
-    ),
-  )
+  const result = await importMemoryRecords(stores.store, records, {
+    force: values.force === true,
+  })
+  console.log(JSON.stringify(result, null, 2))
 }
 
 const RECALL_KINDS: ReadonlySet<string> = new Set(MEMORY_KINDS)

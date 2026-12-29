@@ -439,6 +439,40 @@ SDK 的 `AgentRagHttpClient.stats({ byKind, bySource })` 仅在对应字段为 `
 的 scope 键，项目列表也会展示所有本地路径。它们面向单 token/单信任域部署；多租户应
 每个 owner 独立部署或前置网关过滤，而不是依赖这两个接口做隔离。
 
+### GET /v1/export
+
+导出与 CLI `export` 相同的 JSONL（每条完整 `MemoryRecord`，含版本链字段
+`supersedes` / `prevId` / `validTo` / `reason` / `tags` / `facts` / `checksum`）。
+
+| 参数 | 取值 | 说明 |
+| --- | --- | --- |
+| `scope` | `user` / `project` | 可选，按 scope 过滤；非法值返回 400 |
+| `ownerId` | string | 可选；部署配置了 canonical owner 时只允许该 owner |
+
+响应：
+
+```json
+{
+  "format": "agent-rag-memory-jsonl",
+  "version": 1,
+  "count": 3,
+  "checksum": "<sha256 of jsonl>",
+  "jsonl": "{\"id\":\"...\",...}\n"
+}
+```
+
+### POST /v1/import
+
+按 `id` + `checksum` 幂等导入 JSONL，语义与 CLI `import` 完全一致：校验在写入前完成，
+同 `id` 同 checksum 计入 `skipped`，同 `id` 不同 checksum 默认整批拒绝（400），
+`force: true` 时覆盖并计入 `overwritten`。
+
+```json
+{ "jsonl": "{\"id\":\"...\",...}\n", "force": false }
+```
+
+响应：`{ "imported": 2, "skipped": 1, "overwritten": 0 }`。
+
 ---
 
 ## 反馈（recall feedback）

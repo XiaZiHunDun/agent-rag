@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   AgentRagClient,
   type MemoryInjectionRequest,
@@ -40,6 +40,7 @@ import {
   type MemoryHit,
   type MemoryKind,
   type MemoryRecord,
+  type MemoryScope,
   type MemoryScopeRef,
   type MemoryStatsOptions,
   type MemoryStoreStats,
@@ -56,6 +57,11 @@ import {
   TaskResultProjector,
 } from "@agent-rag/projectors"
 import { enrichProjectLocator } from "./project-discovery.ts"
+import {
+  importMemoryJsonl as importJsonlIntoStore,
+  serializeMemoryJsonl,
+  type MemoryImportResult,
+} from "./memory-jsonl.ts"
 
 export interface AgentRagServiceOptions {
   readonly store: TextMemoryStore
@@ -913,6 +919,36 @@ export class AgentRagService {
 
   async stats(options?: MemoryStatsOptions): Promise<MemoryStoreStats> {
     return this.client.stats(options)
+  }
+
+  /**
+   * docs/36 #6: deterministic JSONL export (sorted by the store) including
+   * chain fields (`supersedes`/`prevId`/`validTo`/`tags`/`facts`/`checksum`).
+   */
+  async exportMemoryJsonl(options: {
+    readonly ownerId?: string
+    readonly scope?: MemoryScope
+  } = {}): Promise<{ readonly count: number; readonly checksum: string; readonly jsonl: string }> {
+    const all = await this.store.listAll()
+    const records = all.filter((record) =>
+      (options.ownerId === undefined || record.ownerId === options.ownerId)
+      && (options.scope === undefined || record.scope === options.scope))
+    const jsonl = serializeMemoryJsonl(records)
+    const checksum = createHash("sha256").update(jsonl).digest("hex")
+    return { count: records.length, checksum, jsonl }
+  }
+
+  /** docs/36 #6: idempotent JSONL import; conflicts reject before any write unless force. */
+  async importMemoryJsonl(
+    content: string,
+    options: { readonly force?: boolean } = {},
+  ): Promise<MemoryImportResult> {
+    try {
+      return await importJsonlIntoStore(this.store, content, options)
+    } catch (error) {
+      if (error instanceof AgentRagRequestError) throw error
+      throw new AgentRagRequestError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   /** O2 audit: multiple active records sharing a slot (facts subject+predicate, else kind+title) in one scope (read-only). */
